@@ -43,7 +43,7 @@ export function spellMatchesClasses(spell, allowed) {
 
 // The Circle of the Land pick: the `Circle Land: X` feature (entries may be
 // objects from old saves), falling back to a stored `land-terrain` level choice.
-function circleLand(char) {
+export function circleLand(char) {
   for (const f of char?.features || []) {
     const name = typeof f === 'string' ? f : f?.name;
     const m = typeof name === 'string' && name.match(/^Circle Land:\s*(.+)$/);

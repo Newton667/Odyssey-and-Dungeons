@@ -6,13 +6,14 @@ import Tip from '../components/Tip';
 import {
   ABILITIES, ABBR, ALIGNMENTS, ALL_SKILLS, SKILLS_WITH_ABILITY, STANDARD_ARRAY, PB_COSTS,
   TOOL_OPTIONS, FEATS, FEAT_EFFECTS, FEAT_PROFICIENCY_GRANTS, FEAT_ABILITY_BONUSES, FEAT_HP_PER_LEVEL, RARITY_COLORS, RARITY_ORDER, HIT_DICE,
-  CANTRIPS_KNOWN, SPELLS_KNOWN, BACKGROUNDS, MAGIC_INITIATE_CLASSES, SUBCLASS_HP_PER_LEVEL,
+  CANTRIPS_KNOWN, SPELLS_KNOWN, BACKGROUNDS, MAGIC_INITIATE_CLASSES,
 } from '../utils/dndConstants';
 import { modVal, modStr, profBonus, xpForLevel, rarityColor, rarityBg, maxSpellLevel, normalizeFeatNames } from '../utils/dndHelpers';
-import { CLASSES, RACES, SAVING_THROWS_BY_CLASS, getSubclassLevel, spellcastingAbilityFor, spellListClassFor } from '../utils/classData';
-import { subclassSelectOptions, subclassEdition, subclassHpDelta, thirdCasterSpellInfo, thirdCasterSchoolStatus } from '../utils/subclassData';
+import { CLASSES, RACES, SAVING_THROWS_BY_CLASS, spellcastingAbilityFor, spellListClassFor } from '../utils/classData';
+import { subclassSelectOptions, subclassHpDelta, thirdCasterSpellInfo, thirdCasterSchoolStatus } from '../utils/subclassData';
 import { extraSpellNames, getAlwaysPreparedSpells, allowedSpellClasses } from '../utils/spellAccess';
 import { getCharClasses, isMulticlass, syncPrimaryFromClasses, formatHitDice, formatClasses } from '../utils/multiclass';
+import { buildSubclassPanel, withClassSubclass } from '../utils/subclassPanel';
 import { queryLocalEquipment, queryLocalSpells } from '../data/localDataService';
 import { readHomebrew } from '../utils/homebrew';
 
@@ -110,7 +111,8 @@ function getSpellLimits(cls, lvl, abilityMod, ruleset = '2014', featNames = [], 
   return { cantrips, maxSpells: 0 + bonusSpells, type: 'known', maxLevel: maxLvl , ...bonus };
 }
 
-const SECTIONS = ['Basic Info', 'Ability Scores', 'Skills', 'Combat', 'Equipment', 'Spells', 'Features & Feats', 'Details', 'Notes', 'Settings', 'Stat Breakdown'];
+// Sections are keyed by NAME (the `section` state holds e.g. 'Spells'), never by index — inserting one used to shift every panel.
+const SECTIONS = ['Basic Info', 'Subclass', 'Ability Scores', 'Skills', 'Combat', 'Equipment', 'Spells', 'Features & Feats', 'Details', 'Notes', 'Settings', 'Stat Breakdown'];
 
 export default function CharacterEdit() {
   const { id } = useParams();
@@ -122,7 +124,7 @@ export default function CharacterEdit() {
   // HP gained by Lv Up since the last save — applied to the CURRENT local HP at save time, so
   // damage taken on the sheet in another tab meanwhile isn't overwritten by a stale snapshot.
   const [pendingHpGain, setPendingHpGain] = useState(0);
-  const [section, setSection] = useState(0);
+  const [section, setSection] = useState('Basic Info');
   const [char, setChar] = useState(null);
 
   // Editable form state
@@ -605,8 +607,8 @@ export default function CharacterEdit() {
       <div style={st.layout}>
         {/* Section nav */}
         <div style={st.sidebar}>
-          {SECTIONS.map((s, i) => (
-            <div key={s} className="cc-skill" style={st.navItem(i === section)} onClick={() => setSection(i)}>{s}</div>
+          {SECTIONS.map(s => (
+            <div key={s} className="cc-skill" style={st.navItem(s === section)} onClick={() => setSection(s)}>{s}</div>
           ))}
         </div>
 
@@ -614,7 +616,7 @@ export default function CharacterEdit() {
         <div>
 
           {/* ═══ BASIC INFO ═══ */}
-          {section === 0 && (
+          {section === 'Basic Info' && (
             <div style={st.card}>
               <h3 style={st.sectionTitle}>Basic Info</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -747,48 +749,12 @@ export default function CharacterEdit() {
                 <div style={st.grid2}>
                   <div>
                     <label style={st.label}>Subclass</label>
-                    {(() => {
-                      // The class's subclasses for this ruleset. A value that isn't in the list (from the
-                      // other ruleset, or a custom name) is appended and kept — never destroyed.
-                      const rs = form.ruleset || '2014';
-                      const primary = getCharClasses(form)[0];
-                      const primaryClass = primary?.class || form.class || '';
-                      const primaryLevel = primary?.level || form.level || 1;
-                      const unlockLevel = getSubclassLevel(primaryClass, rs);
-                      const current = form.subclass || '';
-                      const options = subclassSelectOptions(primaryClass, current, rs);
-                      const locked = primaryLevel < unlockLevel && !current;
-                      const inList = options.find(o => o.value === current && !o.legacy && !o.label.endsWith('(custom)'));
-                      const edition = current && !inList ? subclassEdition(primaryClass, current, rs) : null;
-                      return (
-                        <>
-                          <select style={st.input} value={current} disabled={locked} onChange={e => {
-                            const v = e.target.value;
-                            // Write both the summary field and classes[0] (a one-element classes array is not authoritative).
-                            setForm(prev => (isMulticlass(prev)
-                              ? { ...prev, subclass: v, classes: getCharClasses(prev).map((c, i) => (i === 0 ? { ...c, subclass: v } : c)) }
-                              : { ...prev, subclass: v }));
-                          }}>
-                            <option value="">— None —</option>
-                            {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                          </select>
-                          {locked && primaryClass && (
-                            <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' }}>{primaryClass} chooses a subclass at level {unlockLevel}.</div>
-                          )}
-                          {current && !inList && edition && (
-                            <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' }}>From the {edition} rules — its features are kept</div>
-                          )}
-                          {current && !inList && !edition && (
-                            <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' }}>Not a built-in subclass — no features will be listed</div>
-                          )}
-                          {SUBCLASS_HP_PER_LEVEL[current] && primaryClass === 'Sorcerer' && (
-                            <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' }}>
-                              <strong style={{ color: 'var(--gold)' }}>{current}</strong>: Draconic resilience adds +{SUBCLASS_HP_PER_LEVEL[current]} max HP per Sorcerer level — adjust <strong>Max HP</strong> if this is a new pick.
-                            </div>
-                          )}
-                        </>
-                      );
-                    })()}
+                    <div style={{ ...st.input, display: 'flex', alignItems: 'center', minHeight: '38px', color: (isMulticlass(form) || form.subclass) ? 'var(--text)' : 'var(--text-dim)', overflowWrap: 'anywhere' }}>
+                      {isMulticlass(form) ? formatClasses(form, { withSubclass: true }) : (form.subclass || '— none —')}
+                    </div>
+                    <button type="button" className="btn btn-ghost" onClick={() => setSection('Subclass')} style={{ marginTop: '6px', padding: '3px 10px', fontSize: '12px' }}>
+                      Edit in Subclass section →
+                    </button>
                   </div>
                   <div>
                     <label style={st.label}>Background</label>
@@ -904,8 +870,81 @@ export default function CharacterEdit() {
             </div>
           )}
 
+          {/* ═══ SUBCLASS ═══ */}
+          {section === 'Subclass' && (() => {
+            // form supplies class/level/subclass/ruleset; char (the load snapshot) supplies the
+            // sheet-owned levelChoices the choices list reads.
+            const rs = form.ruleset || '2014';
+            const panels = buildSubclassPanel({ ...char, ...form });
+            const beforePanels = buildSubclassPanel(char);
+            const dim = { fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' };
+            const small = { fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', color: 'var(--text-dim)', fontWeight: 600, margin: '12px 0 4px' };
+            return (
+              <div style={st.card}>
+                <h3 style={st.sectionTitle}>Subclass</h3>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  {panels.map(p => {
+                    // Warn about the OLD subclass's picks (load snapshot, matched by class name).
+                    const before = beforePanels.find(b => b.class === p.class);
+                    const warn = !!before?.subclass && before.subclass !== p.subclass && before.choices.some(c => c.selected.length);
+                    return (
+                      <div key={p.index} style={{ padding: '12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--surface)', minWidth: 0 }}>
+                        <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--gold)', marginBottom: '8px' }}>{p.class} {p.level}</div>
+                        <select style={st.input} value={p.subclass} disabled={!p.unlocked && !p.subclass}
+                          onChange={e => { const v = e.target.value; setForm(prev => ({ ...prev, ...withClassSubclass(prev, p.index, v) })); }}>
+                          <option value="">— None —</option>
+                          {subclassSelectOptions(p.class, p.subclass, rs).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </select>
+                        {!p.unlocked && !p.subclass && <div style={dim}>{p.class} chooses a subclass at level {p.unlockLevel}.</div>}
+                        {p.legacy && <div style={dim}>From the {p.edition} rules — its features are kept</div>}
+                        {p.custom && <div style={dim}>Not a built-in subclass — no features will be listed</div>}
+                        {p.hpPerLevel > 0 && (
+                          <div style={dim}>
+                            <strong style={{ color: 'var(--gold)' }}>{p.subclass}</strong>: Draconic resilience adds +{p.hpPerLevel} max HP per Sorcerer level — adjust <strong>Max HP</strong> if this is a new pick.
+                          </div>
+                        )}
+                        {warn && (
+                          <div style={{ ...dim, color: 'var(--gold-dim)' }}>
+                            Choices made for {before.subclass} stay saved.{before.subclass === 'Champion' ? " The Champion's extra fighting style is removed when the sheet next opens." : ''}
+                          </div>
+                        )}
+                        {p.subclass && p.desc && <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '8px', lineHeight: 1.5 }}>{p.desc}</div>}
+                        {p.subclass && (p.features.gained.length > 0 || p.features.upcoming.length > 0) && (
+                          <>
+                            <div style={small}>Features</div>
+                            {p.features.gained.map(f => <div key={`g${f.level}-${f.name}`} style={{ fontSize: '12px', color: 'var(--text)' }}>Lv {f.level} — {f.name}</div>)}
+                            {p.features.upcoming.map(f => <div key={`u${f.level}-${f.name}`} style={{ fontSize: '12px', color: 'var(--text-dim)', opacity: 0.6 }}>Lv {f.level} — {f.name}</div>)}
+                          </>
+                        )}
+                        {p.spells.alwaysPrepared.length > 0 && (
+                          <div style={{ fontSize: '12px', color: 'var(--text)', marginTop: '8px' }}>
+                            <span style={{ color: 'var(--text-dim)' }}>Always prepared:</span> {p.spells.alwaysPrepared.join(', ')}
+                          </div>
+                        )}
+                        {p.choices.length > 0 && (
+                          <>
+                            <div style={small}>Subclass choices</div>
+                            {p.choices.map(c => (
+                              <div key={`${c.type}-${c.level}`} style={{ fontSize: '12px', color: 'var(--text)', opacity: c.available ? 1 : 0.6 }}>
+                                Lv {c.level} · {c.label} — {c.selected.length > 0
+                                  ? <span style={{ color: '#4ade80' }}>✓ {c.selected.join(', ')}</span>
+                                  : <span style={{ color: 'var(--text-dim)', fontStyle: 'italic' }}>{c.available ? 'Not chosen' : `At level ${c.level}`}</span>}
+                              </div>
+                            ))}
+                            <div style={{ ...dim, fontStyle: 'italic' }}>Made on the character sheet's Progression tab (the Subclass tab links to each one).</div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {panels.length === 0 && <div style={dim}>Choose a class in Basic Info first.</div>}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* ═══ ABILITY SCORES ═══ */}
-          {section === 1 && (
+          {section === 'Ability Scores' && (
             <div style={st.card}>
               <h3 style={st.sectionTitle}>Ability Scores</h3>
               <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', flexWrap: 'wrap' }}>
@@ -1086,7 +1125,7 @@ export default function CharacterEdit() {
           )}
 
           {/* ═══ SKILLS ═══ */}
-          {section === 2 && (
+          {section === 'Skills' && (
             <div style={st.card}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                 <h3 style={{ ...st.sectionTitle, margin: 0 }}>Skill Proficiencies</h3>
@@ -1145,7 +1184,7 @@ export default function CharacterEdit() {
           )}
 
           {/* ═══ COMBAT ═══ */}
-          {section === 3 && (
+          {section === 'Combat' && (
             <div style={st.card}>
               <h3 style={st.sectionTitle}>Combat Stats</h3>
               <div style={st.grid3}>
@@ -1215,7 +1254,7 @@ export default function CharacterEdit() {
           )}
 
           {/* ═══ EQUIPMENT ═══ */}
-          {section === 4 && (
+          {section === 'Equipment' && (
             <div style={st.card}>
               <h3 style={st.sectionTitle}>Equipment</h3>
 
@@ -1404,7 +1443,7 @@ export default function CharacterEdit() {
           )}
 
           {/* ═══ SPELLS ═══ */}
-          {section === 5 && (() => {
+          {section === 'Spells' && (() => {
             const currentSpells = form.preparedSpells || [];
             // A feat list alone makes a non-caster able to hold spells.
             const isCaster = formCasterClasses.length > 0 || featClasses.length > 0;
@@ -1745,7 +1784,7 @@ export default function CharacterEdit() {
           })()}
 
           {/* ═══ FEATURES & FEATS ═══ */}
-          {section === 6 && (
+          {section === 'Features & Feats' && (
             <div style={st.card}>
               <h3 style={st.sectionTitle}>Features & Feats</h3>
 
@@ -1884,7 +1923,7 @@ export default function CharacterEdit() {
           )}
 
           {/* ═══ DETAILS ═══ */}
-          {section === 7 && (
+          {section === 'Details' && (
             <div style={st.card}>
               <h3 style={st.sectionTitle}>Character Details</h3>
 
@@ -1918,7 +1957,7 @@ export default function CharacterEdit() {
           )}
 
           {/* ═══ NOTES ═══ */}
-          {section === 8 && (
+          {section === 'Notes' && (
             <div style={st.card}>
               <h3 style={st.sectionTitle}>Notes</h3>
               <textarea
@@ -1930,7 +1969,7 @@ export default function CharacterEdit() {
             </div>
           )}
 
-          {section === 9 && (
+          {section === 'Settings' && (
             <div>
               <h3 style={st.sectionTitle}>Settings</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -1947,7 +1986,7 @@ export default function CharacterEdit() {
           )}
 
           {/* ═══ STAT BREAKDOWN (read-only provenance) ═══ */}
-          {section === 10 && (() => {
+          {section === 'Stat Breakdown' && (() => {
             const pb = computedProfBonus;
             const ruleset = form.ruleset || '2014';
             const featNames = (form.feats || []).map(f => (typeof f === 'object' && f !== null ? f.name : f)).filter(Boolean);

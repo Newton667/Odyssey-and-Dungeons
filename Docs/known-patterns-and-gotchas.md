@@ -112,6 +112,24 @@ display, so 2024 characters got the 2014 subclasses at the 2014 levels. The 2014
   (`SUBCLASS_UNARMORED_AC` in `unarmoredBaseAC`), because AC is recomputed every render anyway.
 - `unarmoredBaseAC` takes class-name strings **or** `getCharClasses` objects; it normalizes both, so the
   Barbarian/Monk branches keep working when you pass objects to get subclass formulas.
+- **A sheet subclass pick goes through `subclassPickPatch` / `applySubclassPick`** (`subclassPanel.js`), both
+  from the Progression subclass card and from the Subclass tab. It owns the `levelChoices` mirror key, the
+  single/multiclass write, the Champion style drop and Draconic HP. Never re-implement any of those in a new
+  picker — the old inline copy in `selectOption` was the only one, and a second copy would drift. The Level Up
+  modal is the one deliberate exception: its Draconic HP is part of the level-up gain (`subclassHpDelta`),
+  so routing it through the pick patch would add the HP twice.
+- **The live class subclass beats `levelChoices[*].subclass`.** That entry is only a mirror written by sheet
+  picks; the editor and Level Up change the subclass without touching it. The Progression card's `getSelected`
+  returns the live subclass (from `getCharClasses`) first — reading the mirror first made the card tick the
+  old subclass after an editor change.
+
+## Editor sections are keyed by name, never by index
+
+`CharacterEdit.jsx` gated every panel on a hard-coded index (`section === 5`), so inserting a section meant
+renumbering every gate — and one missed number silently showed the wrong panel. **Rule:** the `section`
+state holds the section **name** from `SECTIONS`, and each panel is gated on `section === '<name>'`
+(`setSection('Subclass')` from a button). Check: `rg -n "section === [0-9]" client/src/pages/CharacterEdit.jsx`
+returns nothing, and the count of `section === '` equals `SECTIONS.length`.
 
 ## `getClassLevels` 2024 de-dupe only drops promoted names
 
@@ -398,7 +416,7 @@ In dev mode, the Vite dev server proxies `/api/*` requests to `localhost:3001`. 
 - `ond-layout-{charId}` — Widget layout/positions, per character
 - `ond-columns-{charId}` — Column count, per character (default 2)
 - `ond-sidebar-{charId}` — Side-panel width in px, per character (default 340)
-- `ond-tab-{charId}` — Last active character-sheet tab, per character
+- `ond-tab-{charId}` — Last active character-sheet tab, per character (`actions`, `spells`, `inventory`, `features`, `subclass`, `progression`, `background`, `notes`); an unknown value falls back to `actions` (`shownTab`) instead of rendering an empty panel
 - `ond-last-character` — Last viewed character ID
 - `ond-dice-force` — Dice throw force level (1-4, default 2)
 - `ond-db-uri` — Cached MongoDB URI shown in the Settings UI

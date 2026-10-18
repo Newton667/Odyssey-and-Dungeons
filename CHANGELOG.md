@@ -28,6 +28,18 @@ All notable changes to OND (Odyssey & Dragons) will be documented in this file.
 
 ## vX.X.X — Unreleased
 
+## v1.10.0 — 2026-10-18
+
+### Added
+- **Subclass tab on the character sheet.** Everything about your subclass is now in one place: pick or change it, see what it does, the features you have and the ones still to come, the spells it always prepares for you, and the choices that come with it (like a Totem Spirit, Hunter options, your Circle of the Land or a Champion's extra fighting style) — each with a link to where you make that choice. Multiclass characters get one card per class, and a class that hasn't reached its subclass level shows when it unlocks. Clicking a class badge in the header opens the tab, and a "Choose subclass" badge appears when a class is ready for one.
+- **Subclass section in the character editor**, right under Basic Info. Every class has its own subclass list — multiclass characters can now set the subclass of their second class in the editor too.
+
+### Changed
+- **The editor's Basic Info shows your subclass as a summary** with a button to the new Subclass section, instead of the dropdown.
+
+### Fixed
+- **The Progression tab shows the subclass you actually have.** After changing a subclass in the editor, the Progression card could still tick the old one.
+
 ## v1.9.1 — 2026-09-27
 
 ### Fixed

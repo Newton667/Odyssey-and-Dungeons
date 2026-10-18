@@ -12,10 +12,11 @@ import { featureDescription } from '../utils/featureDescriptions';
 import { computeFeatureUses, baseFeatureName } from '../utils/featureUses';
 import { featureRoll } from '../utils/featureRolls';
 import { getLevelChoices, asiChoiceEffect, migrateSingleClassChoices, relocateOrphanedChoices, dropChampionStyle, CHAMPION_STYLE_PREFIX, METAMAGIC_OPTIONS, ELDRITCH_INVOCATIONS, PACT_BOONS, MANEUVERS, TOTEM_SPIRITS, getHunterOptions, getLandOptions, FAVORED_ENEMIES, FAVORED_TERRAINS } from '../utils/levelChoices';
-import { getSubclasses, getSubclassDesc, subclassEdition, getSubclassFeatures, listSubclassFeatures, isSubclassPlaceholder, subclassHpDelta, subclassRepickHp, thirdCasterSpellInfo, thirdCasterSchoolStatus } from '../utils/subclassData';
+import { getSubclasses, getSubclassDesc, subclassEdition, getSubclassFeatures, listSubclassFeatures, isSubclassPlaceholder, subclassHpDelta, thirdCasterSpellInfo, thirdCasterSchoolStatus } from '../utils/subclassData';
 import { modVal, modStr, xpForLevel, rarityColor, rarityBg, hpColor, weaponDamageDice, weaponDamageFormula, weaponRangeText, cantripDamage, hitDiceAfterLongRest, unarmoredBaseAC, martialArtsDie, normalizeFeatNames } from '../utils/dndHelpers';
 import { parseDiceFormula } from '../utils/diceFormula';
-import { allowedSpellClasses, spellMatchesClasses, extraSpellNames, getAlwaysPreparedSpells, resolveSheetSpells, spellLimitCounts } from '../utils/spellAccess';
+import { allowedSpellClasses, spellMatchesClasses, extraSpellNames, getAlwaysPreparedSpells, resolveSheetSpells, spellLimitCounts, circleLand } from '../utils/spellAccess';
+import { subclassPickPatch, buildSubclassPanel } from '../utils/subclassPanel';
 import { queryLocalEquipment, queryLocalSpells, getLocalEquipmentByName, getAllLocalSpells } from '../data/localDataService';
 import { readHomebrew, matchesEquipCategory, defaultAmmoCount } from '../utils/homebrew';
 
@@ -1050,6 +1051,29 @@ export default function CharacterSheet() {
   // Class breakdown (single- or multi-class, normalized)
   const charClasses = getCharClasses(char);
   const charIsMulticlass = isMulticlass(char);
+  // The ONE sheet subclass pick (Progression card and Subclass tab): levelChoices mirror,
+  // classes sync, Champion style drop and Draconic HP all come from subclassPickPatch.
+  const applySubclassPick = (cls, name) => {
+    const r = subclassPickPatch(char, cls, name);
+    if (!r) return;
+    updateChar(prev => ({ ...prev, ...r.updates }));
+    if (r.notice) {
+      setNoticeToast({ title: 'Subclass HP', message: r.notice });
+      if (noticeTimer.current) clearTimeout(noticeTimer.current);
+      noticeTimer.current = setTimeout(() => setNoticeToast(null), 5000);
+    }
+  };
+  // Per-class subclass view model for the Subclass tab and the header badges (plain call, not a hook).
+  const subclassPanels = buildSubclassPanel(char);
+  const selectTab = (t) => { setActiveTab(t); localStorage.setItem(`ond-tab-${id}`, t); };
+  // Deep link from the Subclass tab to a Progression choice card: expand its row and card,
+  // switch tabs, then scroll the row into view. Key formats match renderClassSection.
+  const openProgressionAt = (cls, level, type, index) => {
+    const kp = charIsMulticlass ? `${cls}-` : '';
+    setExpandedChoices(prev => ({ ...prev, [`${kp}lvl-${level}`]: true, [`${type}-${kp}lvl${level}-${index}`]: true }));
+    selectTab('progression');
+    setTimeout(() => document.getElementById(`prog-${kp}lvl-${level}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60);
+  };
   // Ability for spell attacks/DCs outside the Spells tab. The creator never saves
   // `spellcastingAbility`, so reading it alone fell back to INT for every Cleric,
   // Druid, Bard, Sorcerer, Warlock, Paladin and Ranger.
@@ -1175,7 +1199,9 @@ export default function CharacterSheet() {
 
   const cantrips = spellData.filter(s => s.level === 0 && s.source !== 'race');
   const racialAbilities = spellData.filter(s => s.source === 'race');
-  const tabs = ['actions', 'spells', 'inventory', 'features', 'progression', 'background', 'notes'];
+  const tabs = ['actions', 'spells', 'inventory', 'features', 'subclass', 'progression', 'background', 'notes'];
+  // A stale or unknown saved tab (ond-tab-{id}) falls back to Actions instead of an empty panel.
+  const shownTab = tabs.includes(activeTab) ? activeTab : 'actions';
 
   // Get sorted widgets for each column (hide xp-bar if not using XP leveling)
   const isXpMode = char?.levelingMethod === 'xp';
@@ -1898,18 +1924,19 @@ export default function CharacterSheet() {
           <>
             <div style={st.tabBar}>
               {tabs.map(t => (
-                <button key={t} onClick={() => { setActiveTab(t); localStorage.setItem(`ond-tab-${id}`, t); }} style={st.tab(activeTab === t)}>
-                  {t === 'features' ? 'Features & Traits' : t}
+                <button key={t} onClick={() => selectTab(t)} style={st.tab(shownTab === t)}>
+                  {t === 'features' ? 'Features & Traits' : t === 'subclass' ? 'Subclass' : t}
                 </button>
               ))}
             </div>
-            {activeTab === 'actions' && renderActionsTab()}
-            {activeTab === 'spells' && renderSpellsTab()}
-            {activeTab === 'inventory' && renderInventoryTab()}
-            {activeTab === 'features' && renderFeaturesTab()}
-            {activeTab === 'progression' && renderProgressionTab()}
-            {activeTab === 'background' && renderBackgroundTab()}
-            {activeTab === 'notes' && renderNotesTab()}
+            {shownTab === 'actions' && renderActionsTab()}
+            {shownTab === 'spells' && renderSpellsTab()}
+            {shownTab === 'inventory' && renderInventoryTab()}
+            {shownTab === 'features' && renderFeaturesTab()}
+            {shownTab === 'subclass' && renderSubclassTab()}
+            {shownTab === 'progression' && renderProgressionTab()}
+            {shownTab === 'background' && renderBackgroundTab()}
+            {shownTab === 'notes' && renderNotesTab()}
           </>
         );
 
@@ -2881,6 +2908,219 @@ export default function CharacterSheet() {
   );
   };
 
+  // ─── Subclass tab ─────────────────────────────────────
+  // One card per class entry, all data from buildSubclassPanel. Picks go through
+  // applySubclassPick (the same handler as the Progression card); subclass-tied choices
+  // are shown with their pick and deep-link to their Progression card.
+  const renderSubclassTab = () => {
+    const rs = char.ruleset === '2024' ? '2024' : '2014';
+    const sub = { fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', color: 'var(--text-dim)', fontWeight: 600, margin: '12px 0 6px' };
+    const note = { fontSize: '11px', color: 'var(--gold-dim)', fontStyle: 'italic', marginTop: '6px' };
+    const linkBtn = { padding: '3px 10px', fontSize: '11px', cursor: 'pointer' };
+    const chip = (dim) => ({ fontSize: '11px', padding: '2px 8px', borderRadius: '10px', background: 'var(--surface)', border: `1px solid ${dim ? 'var(--border)' : 'var(--gold-dim)'}`, color: dim ? 'var(--text-dim)' : 'var(--text)', opacity: dim ? 0.7 : 1, overflowWrap: 'anywhere' });
+    const chipRow = { display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 };
+    // Option rows (plain render helper, called as a function — not a component).
+    const optionRows = (p, current, onPick) => (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '8px' }}>
+        {p.options.map(opt => {
+          const on = opt.name === current;
+          return (
+            <div key={opt.name} className={onPick ? 'cc-skill' : undefined}
+              onClick={onPick ? () => onPick(opt.name) : undefined}
+              style={{
+                padding: '8px 10px', borderRadius: '4px', cursor: onPick ? 'pointer' : 'default', minWidth: 0,
+                background: on ? 'rgba(74, 222, 128, 0.1)' : 'var(--input-bg)',
+                border: `1px solid ${on ? '#4ade80' : 'var(--border)'}`, opacity: onPick ? 1 : 0.6,
+              }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                {onPick && (
+                  <div style={{
+                    width: '16px', height: '16px', borderRadius: '50%', flexShrink: 0,
+                    border: `2px solid ${on ? '#4ade80' : 'var(--border)'}`, background: on ? '#4ade80' : 'transparent',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--bg-dark)', fontSize: '10px', fontWeight: 700,
+                  }}>{on ? '✓' : ''}</div>
+                )}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: '12px', fontWeight: 600, color: on ? '#4ade80' : 'var(--text)', overflowWrap: 'anywhere' }}>{opt.name}</div>
+                  {opt.desc && <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '2px' }}>{opt.desc}</div>}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+    const featureBox = (f, dim) => (
+      <div key={`${f.level}-${f.name}`} style={{ fontSize: '12px', marginBottom: '8px', padding: '8px 10px', background: 'var(--surface)', borderRadius: '6px', border: '1px solid var(--border)', opacity: dim ? 0.6 : 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '3px', flexWrap: 'wrap' }}>
+          <strong style={{ color: 'var(--gold)', fontSize: '13px', minWidth: 0, overflowWrap: 'anywhere' }}>{f.name}</strong>
+          <span style={{ fontSize: '10px', color: 'var(--text-dim)' }}>Lv {f.level}</span>
+        </div>
+        <div style={{ color: 'var(--text-dim)', lineHeight: 1.5 }}>{f.desc}</div>
+      </div>
+    );
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}>
+        {subclassPanels.map(p => {
+          const changeKey = `subclass-tab-${p.class}`;
+          const changeOpen = !!expandedChoices[changeKey];
+          const landChoice = p.choices.find(c => c.type === 'land-terrain');
+          const sp = p.spells;
+          const hasSpells = sp.alwaysPrepared.length > 0 || sp.expanded.length > 0 || sp.upcoming.length > 0 || sp.needsLand;
+          const switchTo = (name) => {
+            if (name === p.subclass) return;
+            if (window.confirm(`Switch ${p.class} from ${p.subclass} to ${name}? Its features, spells and choices change; picks made for the old subclass stay on the Progression tab${p.subclass === 'Champion' ? " (a Champion's extra fighting style is removed)" : ''}.`)) applySubclassPick(p.class, name);
+          };
+          return (
+            <div key={p.class} style={{ ...st.sideCard, minWidth: 0 }}>
+              {/* 1. Header */}
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap', minWidth: 0 }}>
+                <div style={{ ...st.sideLabel, marginBottom: 0 }}>{p.class} {p.level}</div>
+                {p.subclass
+                  ? <span style={{ color: 'var(--gold)', fontWeight: 600, fontSize: '14px', minWidth: 0, overflowWrap: 'anywhere' }}>{p.label}</span>
+                  : <span style={{ color: 'var(--text-dim)', fontSize: '13px', fontStyle: 'italic' }}>Not chosen</span>}
+              </div>
+
+              {/* 2. Locked */}
+              {!p.unlocked && !p.subclass && (
+                <div style={{ marginTop: '8px' }}>
+                  <div style={{ fontSize: '13px', color: 'var(--text)' }}>
+                    Unlocks at {p.class} level {p.unlockLevel} ({p.levelsToUnlock} more level{p.levelsToUnlock === 1 ? '' : 's'}).
+                  </div>
+                  <div style={note}>The Level Up window asks you to choose when you reach it.</div>
+                  {p.options.length > 0 && (
+                    <>
+                      <div style={sub}>Options</div>
+                      {optionRows(p, null, null)}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* 3. Needs pick */}
+              {p.needsPick && (
+                <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '6px', border: '1px solid var(--gold)', background: 'rgba(200, 168, 78, 0.05)' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--gold)' }}>Choose your {p.class} subclass</div>
+                  {optionRows(p, null, (name) => applySubclassPick(p.class, name))}
+                </div>
+              )}
+
+              {/* 3b. No options */}
+              {p.unlocked && !p.subclass && p.options.length === 0 && (
+                <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--text-dim)', fontStyle: 'italic' }}>
+                  No built-in subclasses for {p.class} under the {rs} rules — enter one in the editor.
+                </div>
+              )}
+
+              {/* 4. Chosen */}
+              {p.subclass && (
+                <>
+                  {p.desc && <div style={{ fontSize: '12px', color: 'var(--text-dim)', lineHeight: 1.5, marginTop: '6px' }}>{p.desc}</div>}
+                  {p.legacy && <div style={note}>Kept from the {p.edition} rules — pick a {rs} subclass to switch.</div>}
+                  {p.custom && <div style={note}>Not a built-in subclass — no features are listed.</div>}
+                  {p.hpPerLevel > 0 && (
+                    <div style={note}>Draconic resilience: +{p.hpPerLevel} max HP per Sorcerer level (added when picked or levelled on this sheet).</div>
+                  )}
+                  {p.options.length > 0 && (
+                    <div style={{ marginTop: '8px' }}>
+                      <button className="btn btn-ghost" style={linkBtn}
+                        onClick={() => setExpandedChoices(prev => ({ ...prev, [changeKey]: !prev[changeKey] }))}>
+                        {changeOpen ? 'Cancel change' : 'Change subclass'}
+                      </button>
+                      {changeOpen && optionRows(p, p.subclass, switchTo)}
+                    </div>
+                  )}
+
+                  {/* 5. Features */}
+                  {p.noData ? (
+                    <div style={{ ...note, color: 'var(--text-dim)' }}>No built-in feature data for this subclass.</div>
+                  ) : (
+                    <>
+                      {p.features.gained.length > 0 && (
+                        <>
+                          <div style={sub}>Gained</div>
+                          {p.features.gained.map(f => featureBox(f, false))}
+                        </>
+                      )}
+                      {p.features.upcoming.length > 0 && (
+                        <>
+                          <div style={sub}>Upcoming</div>
+                          {p.features.upcoming.map(f => featureBox(f, true))}
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  {/* 6. Spells */}
+                  {hasSpells && (
+                    <>
+                      <div style={sub}>Subclass spells</div>
+                      {sp.alwaysPrepared.length > 0 && (
+                        <div style={{ marginBottom: '6px' }}>
+                          <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginBottom: '4px' }}>Always prepared (don't count against your limit)</div>
+                          <div style={chipRow}>{sp.alwaysPrepared.map(n => <span key={n} style={chip(false)}>{n}</span>)}</div>
+                        </div>
+                      )}
+                      {sp.expanded.length > 0 && (
+                        <div style={{ marginBottom: '6px' }}>
+                          <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginBottom: '4px' }}>Added to your spell list</div>
+                          <div style={chipRow}>{sp.expanded.map(n => <span key={n} style={chip(false)}>{n}</span>)}</div>
+                        </div>
+                      )}
+                      {sp.upcoming.length > 0 && (
+                        <div style={{ marginBottom: '6px' }}>
+                          <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginBottom: '4px' }}>Later</div>
+                          <div style={chipRow}>{sp.upcoming.map(n => <span key={n} style={chip(true)}>{n}</span>)}</div>
+                        </div>
+                      )}
+                      {sp.needsLand && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '12px', color: 'var(--text)' }}>
+                          <span>Choose your land to get circle spells.</span>
+                          {landChoice && (
+                            <button className="btn btn-ghost" style={linkBtn}
+                              onClick={() => openProgressionAt(p.class, landChoice.level, landChoice.type, landChoice.index)}>
+                              Choose in Progression →
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {/* 7. Subclass choices */}
+                  {p.choices.length > 0 && (
+                    <>
+                      <div style={sub}>Subclass choices</div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        {p.choices.map(c => (
+                          <div key={`${c.type}-${c.level}`} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0, padding: '6px 10px', borderRadius: '6px', background: 'var(--surface)', border: '1px solid var(--border)', opacity: c.available ? 1 : 0.6, fontSize: '12px' }}>
+                            <span style={{ color: 'var(--text)', minWidth: 0, overflowWrap: 'anywhere' }}>Lv {c.level} · {c.label}</span>
+                            {c.selected.length > 0
+                              ? <span style={{ color: '#4ade80', minWidth: 0, overflowWrap: 'anywhere' }}>✓ {c.selected.join(', ')}</span>
+                              : c.available
+                                ? <span style={{ color: 'var(--gold-dim)', fontStyle: 'italic' }}>— Not chosen</span>
+                                : <span style={{ color: 'var(--text-dim)', fontStyle: 'italic' }}>At level {c.level}</span>}
+                            {c.available && (
+                              <button className="btn btn-ghost" style={{ ...linkBtn, marginLeft: 'auto' }}
+                                onClick={() => openProgressionAt(p.class, c.level, c.type, c.index)}>
+                                Choose in Progression →
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const renderFeaturesTab = () => {
     // Subclass features up to each class's level (one card per subclass for multiclass)
     // A legacy pick (subclass from the other ruleset) is labelled with its edition; a
@@ -3080,6 +3320,9 @@ export default function CharacterSheet() {
       const choiceKey = choice.type;
       // Find what's already been selected
       const getSelected = () => {
+        // The live class subclass is authoritative: the levelChoices mirror goes stale
+        // after an editor or Level Up change.
+        if (choiceKey === 'subclass') return subclass || null;
         const directKey = skey(choice.level || lvl);
         if (savedChoices[directKey]?.[choiceKey] != null) return savedChoices[directKey][choiceKey];
         // Borrowing another level's pick is only safe for choices made once per class.
@@ -3092,7 +3335,8 @@ export default function CharacterSheet() {
           }
         }
         // Check direct character fields
-        if (choiceKey === 'subclass') return subclass || null;
+        // A land stored only as a "Circle Land: X" feature (same fallback as the Subclass tab).
+        if (choiceKey === 'land-terrain') return circleLand(char) || null;
         // A Champion's Additional Fighting Style is its own feature, never the class style.
         if (choiceKey === 'fighting-style' && choice.additional) return championStyle();
         if (choiceKey === 'fighting-style') return charIsMulticlass ? fightingStyleOf(cls) : (char.fightingStyle || null);
@@ -3111,6 +3355,7 @@ export default function CharacterSheet() {
         const lvlKey = skey(choice.level || lvl);
         // Clicking the pick that's already chosen changes nothing (it used to re-apply an ASI).
         if (choiceKey === 'asi' && selected === name && featAbility === undefined) return;
+        if (choiceKey === 'subclass') { applySubclassPick(cls, name); return; }
         lc[lvlKey] = { ...(lc[lvlKey] || {}) };
         const prevLevelPick = lc[lvlKey][choiceKey];
 
@@ -3129,38 +3374,6 @@ export default function CharacterSheet() {
         // Apply the choice to character stats
         const updates = { levelChoices: lc };
 
-        if (choiceKey === 'subclass') {
-          if (charIsMulticlass) {
-            const newClasses = getCharClasses(char).map(c => c.class === cls ? { ...c, subclass: name } : c);
-            Object.assign(updates, syncPrimaryFromClasses(newClasses));
-          } else {
-            updates.subclass = name;
-          }
-          // Leaving Champion takes its Additional Fighting Style with it.
-          const champ = dropChampionStyle({ features: char.features, levelChoices: lc }, getCharClasses({ ...char, ...updates }));
-          if (champ.changed) { updates.features = champ.features; updates.levelChoices = champ.levelChoices; }
-          // Subclass HP (Draconic resilience) on the pick event. A gain is applied; a loss is
-          // never subtracted (older Draconic characters never received it) — remind instead.
-          const cur = getCharClasses(char).find(c => c.class === cls);
-          const beforeEntry = { class: cls, subclass: cur?.subclass || '', level: cur?.level || lvl };
-          const hp = subclassRepickHp(beforeEntry, { ...beforeEntry, subclass: name });
-          if (hp.apply > 0) {
-            const newMax = (char.maxHp || 0) + hp.apply;
-            updates.maxHp = newMax;
-            updates.currentHp = Math.min(newMax, Math.max(0, (char.currentHp || 0) + hp.apply));
-          }
-          let notice = null;
-          if (hp.remind > 0) {
-            notice = `Draconic Resilience no longer applies — lower Max HP by ${hp.remind} in the editor if it was added.`;
-          } else if (hp.apply > 0 && hp.switched) {
-            notice = `Max HP +${hp.apply} (Draconic Resilience). If you switched away from Draconic earlier without lowering Max HP, lower it by ${hp.apply} in the editor so it isn't counted twice.`;
-          }
-          if (notice) {
-            setNoticeToast({ title: 'Subclass HP', message: notice });
-            if (noticeTimer.current) clearTimeout(noticeTimer.current);
-            noticeTimer.current = setTimeout(() => setNoticeToast(null), 5000);
-          }
-        }
         if (choiceKey === 'fighting-style' && choice.additional) {
           // Champion: store the extra style on its own; the level-1 style stays untouched.
           updates.features = [...(char.features || []).filter(f => !featureText(f).startsWith(CHAMPION_STYLE_PREFIX)), `${CHAMPION_STYLE_PREFIX} ${name}`];
@@ -3406,6 +3619,7 @@ export default function CharacterSheet() {
             <span>Subclass at Level: <strong style={{ color: 'var(--text)' }}>{getSubclassLevel(cls, char.ruleset)}</strong></span>
             {spellAbility && <span>Spellcasting: <strong style={{ color: 'var(--text)' }}>{spellAbility}</strong></span>}
             {subclass && <span>Subclass: <strong style={{ color: 'var(--gold)' }}>{subclass}{subIsLegacy ? ` (${subEdition} rules)` : ''}</strong></span>}
+            <button className="btn btn-ghost" onClick={() => selectTab('subclass')} style={{ padding: '1px 8px', fontSize: '11px', cursor: 'pointer' }}>Subclass tab →</button>
           </div>
         </div>
 
@@ -3429,7 +3643,7 @@ export default function CharacterSheet() {
               if (!hasContent && !isCurrent) return null;
               const levelExpanded = expandedChoices[`${kp}lvl-${l}`];
               return (
-                <div key={l}>
+                <div key={l} id={`prog-${kp}lvl-${l}`}>
                   <div
                     onClick={() => { if (choices.length > 0) setExpandedChoices(prev => ({ ...prev, [`${kp}lvl-${l}`]: !prev[`${kp}lvl-${l}`] })); }}
                     style={{
@@ -3555,9 +3769,12 @@ export default function CharacterSheet() {
             {char.race && <span className="badge badge-race">{char.race}</span>}
             {charIsMulticlass
               ? charClasses.map((cc, i) => (
-                  <span key={i} className="badge badge-class">{cc.class}{cc.subclass ? ` · ${cc.subclass}` : ''} {cc.level}</span>
+                  <span key={i} className="badge badge-class" onClick={() => selectTab('subclass')} style={{ cursor: 'pointer' }} title="Open the Subclass tab">{cc.class}{cc.subclass ? ` · ${cc.subclass}` : ''} {cc.level}</span>
                 ))
-              : char.class && <span className="badge badge-class">{char.class}{char.subclass ? ` · ${char.subclass}` : ''}</span>}
+              : char.class && <span className="badge badge-class" onClick={() => selectTab('subclass')} style={{ cursor: 'pointer' }} title="Open the Subclass tab">{char.class}{char.subclass ? ` · ${char.subclass}` : ''}</span>}
+            {subclassPanels.some(p => p.needsPick) && (
+              <span className="badge" onClick={() => selectTab('subclass')} title="Open the Subclass tab" style={{ cursor: 'pointer', background: 'rgba(200,168,78,0.15)', border: '1px solid var(--gold)', color: 'var(--gold)' }}>Choose subclass</span>
+            )}
             <span className="badge badge-level">Level {char.level}{charIsMulticlass ? ' (total)' : ''}</span>
             {char.alignment && <span className="badge" style={{ background: '#1a1a2e', border: '1px solid #3a3a6e', color: '#8080c0' }}>{char.alignment}</span>}
           </div>

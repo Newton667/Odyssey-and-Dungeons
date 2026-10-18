@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { allowedSpellClasses, spellMatchesClasses, extraSpellNames, getAlwaysPreparedSpells, resolveSheetSpells, spellLimitCounts } from './spellAccess';
+import { allowedSpellClasses, spellMatchesClasses, extraSpellNames, getAlwaysPreparedSpells, resolveSheetSpells, spellLimitCounts, circleLand } from './spellAccess';
 import { MAGIC_INITIATE_CLASSES } from './dndConstants';
 import { thirdCasterSpellInfo, thirdCasterSchoolStatus } from './subclassData';
 
@@ -209,5 +209,22 @@ describe('2014 EK/AT school budget reads every class list', () => {
     expect(thirdCasterSchoolStatus({ info, pickedSpells: [DETECT, SLEEP], otherListClasses: lists })).toEqual({ offSchool: 1, allowed: 1, atLimit: true });
     // The old editor input (feat lists only) over-counted.
     expect(thirdCasterSchoolStatus({ info, pickedSpells: [DETECT, SLEEP], otherListClasses: [] }).offSchool).toBe(2);
+  });
+});
+
+// The Circle of the Land pick, now exported for the Subclass tab and the
+// Progression land card's fallback.
+describe('circleLand', () => {
+  it('reads an object-form land feature from an old save', () => {
+    expect(circleLand({ features: [{ name: 'Circle Land: Forest' }] })).toBe('Forest');
+  });
+  it('reads a string land feature', () => {
+    expect(circleLand({ features: ['Circle Land: Coast'] })).toBe('Coast');
+  });
+  it('falls back to a stored land-terrain choice', () => {
+    expect(circleLand({ features: [], levelChoices: { 2: { 'land-terrain': 'Arctic' } } })).toBe('Arctic');
+  });
+  it('is empty with no land', () => {
+    expect(circleLand({})).toBe('');
   });
 });
