@@ -11,6 +11,7 @@ import CharacterCreate from './pages/CharacterCreate';
 import CharacterEdit from './pages/CharacterEdit';
 import Campaigns from './pages/Campaigns';
 import CampaignView from './pages/CampaignView';
+import SharedSheet from './pages/SharedSheet';
 import Spells from './pages/Spells';
 import Equipment from './pages/Equipment';
 import Homebrew from './pages/Homebrew';
@@ -57,6 +58,7 @@ export default function App() {
               <Route path="/characters/:id/edit" element={<CharacterEdit />} />
               <Route path="/campaigns" element={<Campaigns />} />
               <Route path="/campaigns/:id" element={<CampaignView />} />
+              <Route path="/campaigns/:id/sheet/:sheetId" element={<SharedSheet />} />
               <Route path="/spells" element={<Spells />} />
               <Route path="/equipment" element={<Equipment />} />
               <Route path="/homebrew" element={<Homebrew />} />

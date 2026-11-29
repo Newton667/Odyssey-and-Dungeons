@@ -58,8 +58,17 @@ Each force level adjusts: linear damping, angular damping, restitution (bouncine
 
 ## Hooks
 
-### useCharacterSync.js (~275 lines)
+### useCampaignShare.js (~45 lines)
+`useCampaignShare(char, enabled)` — while a character linked to a campaign (`char.campaignId`) is open on its owner's sheet, uploads a fresh read-only copy 2 s after each change (`shareCharacter`), and flushes a pending upload on unmount so the last change is not lost. One-way; never reads anything back. It sends a **refresh**, never a link, so it cannot re-create a share the player removed. Stops for the rest of the page's life once the campaign answers 404/403/409 (gone, not a member, or this is no longer the linked character); a pending upload is dropped when the character loses its `campaignId`. The sheet calls it with `enabled = !readOnly`.
+
+### useCharacterSync.js (~310 lines)
 Local-first character data management.
+
+**Read-only mode:** `useCharacter(id, { sharedChar })` — for a sheet opened from a campaign. Returns `sharedChar` as `char` and no-op `setChar`/`updateField`/`updateHp`/`forceSync`; the load effect does not run, so localStorage and the server are never touched.
+
+**Cross-tab campaign link:** a `storage` listener adopts **only** `campaignId` when another tab changes the stored character (the campaign page links/unlinks from outside the sheet). Without it, an open sheet's next save wrote its older copy back and undid the link.
+
+**`deleteCharacter`** also asks the campaign to drop the character's shared copy (`POST /api/campaigns/:id/unlink` with its `characterId`, best effort — a no-op if a different character is linked by now) when the character had a `campaignId`.
 
 **API:**
 ```js
@@ -176,6 +185,8 @@ Calculation and formatting helpers.
 ### homebrew.js (~380 lines)
 The single door to the `ond-homebrew` localStorage key, plus the pure logic the Homebrewer page used to keep inside its component. **Which function you use depends on whether you are reading or writing, and this is a safety property, not a style choice** — see known-patterns-and-gotchas.md → "Homebrew: normalise on read".
 
+**Shared-sheet overlay:** `setSharedHomebrew(items)` puts someone else's homebrew (bundled with a campaign's shared sheet) in front of `readHomebrew()` — in memory only, normalised, theirs wins a name clash. `readHomebrewRaw()` and the stored list never see it. `SharedSheet.jsx` sets it and **must** clear it (`setSharedHomebrew(null)`) on unmount.
+
 **Reading — for display and consumption:**
 - `readHomebrew(opts)` — `readHomebrewRaw()` → `normalizeHomebrewItem` → drop nulls, then optional `opts.type` / `opts.notType`. Never throws. **Every consumer uses this**: `CharacterSheet.jsx` (×4), `Spells.jsx`, `Equipment.jsx`, `CharacterEdit.jsx`.
 
@@ -191,7 +202,41 @@ The single door to the `ond-homebrew` localStorage key, plus the pure logic the 
 - `HOMEBREW_TYPES`, `TYPE_FIELDS` — the per-type field table (one data-driven map, no `if` chains).
 - `pruneToType(item)` — keeps only `TYPE_FIELDS[type]` plus `_id`/`createdAt`/`updatedAt`. Used **only on save**, so a type switch actually cleans up. Writes `attunement` and `requiresAttunement` in sync.
 - `validateHomebrew(item)` → `{ ok, errors, warnings }`. Blocking only where the sheet mis-computes; the `M`-component and duplicate-name cases are warnings.
-- `sanitizeImported(data)` → `{ ok: true, item }` or `{ ok: false, error }`. Rejects non-objects, arrays, unknown types and blobs over 64 KB; prunes hostile extra keys rather than storing them.
+- `sanitizeImported(data)` → `{ ok: true, item }` or `{ ok: false, error }`. Rejects non-objects, arrays, unknown types and blobs over 64 KB; prunes hostile extra keys rather than storing them. Always drops `_inboxId` (only the inbox sync may set it).
+- `META_FIELDS` (`_id`, `createdAt`, `updatedAt`, `_inboxId`) survive `pruneToType`, so an inbox item keeps its link through an edit.
+
+### campaign.js (~200 lines)
+Campaign helpers shared by the sheet, the campaign page and the tracker. Pure (storage is passed in); tests in `campaign.test.js`.
+
+**Derived stats — the sheet uses these too, one source of truth:**
+- `effectiveScores(char)` — base + `abilityBonuses`
+- `featEffectTotals(char)` — `{ initiative, passivePerception, passiveInvestigation }` from `FEAT_EFFECTS`; Alert is +5 under 2014 rules and + proficiency bonus under 2024. Accepts feats stored as strings or `{ name }` objects.
+- `jackOfAllTradesBonus(char)` — half proficiency once the character's **Bard** level reaches the level the class table grants it
+- `initiativeModifier(char)` — Dex modifier + Jack of All Trades + feat bonus + `initiativeBonus`
+- `passivePerception(char)`
+
+**Sharing:**
+- `buildShare(char, homebrewItems)` → `{ characterId, characterName, charUpdatedAt, summary, sheet, homebrew, avatarUrl, avatarSig }`. `sheet` has no `avatarUrl` and no `notes`; `summary.armorClass` honours `acOverride`; `summary.classLabel` names subclasses (`Fighter (Champion) 5`); `homebrew` is only what the character references (equipment, equipped, attuned, prepared spells, ammo).
+- `avatarSignature(url)` — short fingerprint (`<length>:<fnv1a>`), `''` for none
+- `sharedAvatarSrc(campaignId, sheet)` — `<img src>` for a shared portrait, versioned by the fingerprint; `''` unless `sheet.hasAvatar`
+- `needsReshare(char, shared)` — nothing shared yet, a different character shared, or the local `updatedAt` is newer than `charUpdatedAt`
+- `setLocalCampaignLink(storage, campaignId, characterId, fallbackChar?)` — writes `campaignId` on that local character and removes it from any other; `''` only clears. Deliberately does **not** touch `updatedAt`.
+
+**Display:** `timeAgo(iso, now)`, `findPlayer(campaign, playerName)`, `quickD20(bonus, rng)`.
+
+### campaignApi.js (~55 lines)
+The network side. Nothing throws — every call resolves `{ ok, status, data, error }`.
+- `campaignRequest(method, path, body)` — `fetch('/api/campaigns/' + path)`
+- `shareCharacter(campaignId, playerName, char, { link })` — uploads `buildShare(char, readHomebrew())` without the portrait, and again with it when the server answers `needAvatar: true`. `link: true` only from the campaign page's character picker; everything else is a refresh (409 unless that character is the linked one)
+- `encounterApi` — `get, start, end, next(id, from), prev(id, from), add, update, remove, setMine(id, playerName, initiative, bonus, force)`. `force` = replace an initiative that is already set after turns have begun (the tracker's own Reroll / typed value; the sheet's roll never forces)
+- `postCampaignRoll(id, roll)`, `getPlayerName()`
+
+### homebrewInbox.js
+Pulls homebrew written as files into `server/data/homebrew-inbox/` (served by `GET /api/homebrew-inbox`) into the `ond-homebrew` list.
+- `mergeInboxEntries(all, entries, seen, { now, makeId })` → `{ list, seen, added, updated, rejected, incomplete, changed }` — pure. `all` is the **raw** list (every other record passes through). An entry whose `hash` equals `seen[id]` is skipped, so an item the user deleted stays deleted until its file changes. A new entry is appended with a fresh `_id`, `_inboxId: id` and `createdBy: 'Claude'` (unless the file sets one); a changed one replaces the record with the same `_inboxId` in place, keeping `_id` and `createdAt`. Items go through `sanitizeImported` (the share-code gate); a rejected entry is reported once and marked seen. A file cannot choose `_id`.
+- `syncHomebrewInbox(fetchImpl = fetch)` — fetch + merge + write. Resolves `null` when the server is unreachable or lacks the route; writes the seen-map (`ond-homebrew-inbox-seen`) only after the list itself saved, so a full storage retries. Adds `storageFull` and `fileErrors` to the merge result.
+- `readInboxSeen()` / `writeInboxSeen(seen)`.
+
 
 **Share codes:**
 - `encodeShareCode(obj)` / `decodeShareCode(code)` — UTF-8-safe base64. Decode strips whitespace, throws on empty or malformed input, and tries **UTF-8 first, Latin-1 second**. That order is load-bearing; see the gotchas doc.
@@ -202,6 +247,15 @@ The single door to the `ond-homebrew` localStorage key, plus the pure logic the 
 - `matchesEquipCategory(item, cat)` / `HB_CATEGORY_ALIASES` — the category test for both equipment browsers. Homebrew writes `category: 'item'` / `'ammo'`, but the dropdowns offer `adventuring-gear` / `tool` / `pack`, so the plain equality test never matched.
 - `defaultAmmoCount(name, item)` — starting rounds for a stack: a `(N)` group in the **name** wins (that is how `equipment.json` ships ammo), then `item.stackSize` when it is a positive integer, then `20`.
 - `WEAPON_SUBS` / `ARMOR_SUBS` / `SCHOOLS` — shared by the Homebrewer's pickers and `validateHomebrew` so the two cannot drift apart.
+
+### diceGeometry.js (~290 lines)
+The dice as real polyhedra — pure math (no three.js, no cannon), tests in `diceGeometry.test.js`. `Dice3D.jsx` builds everything from these definitions.
+- `getDieDef(sides, rng?)` → `{ sides, shape, readBy: 'face'|'vertex', vertices, labelSize, faces: [{ indices, normal, center, up, value, label, underline, corners? }], vertexValues? }`. A die is defined by its corner coordinates only; `facesOf` finds the faces (every plane through three corners with all other corners on one side), wound counter-clockwise from outside. Standard sizes are cached and shared — treat the result as read-only.
+- `physicalDice(sides)` → the dice actually thrown: one, or the tens + ones pair for a d100
+- `combineParts(sides, values)` → one result from them (00 + 0 = 100)
+- `readDie(def, quaternion)` → `{ value, faceIndex, vertexIndex }` — the face whose normal points most nearly up, or for a d4 the corner that does
+- `rotateVec(v, q)`, `STANDARD_SIDES`
+- The d10 (`trapezohedron`) only has flat faces when its belt height is `h·(1 − cos 36°)/(1 + cos 36°)`; the tests check every face of every die is planar, outward and convex.
 
 ### diceFormula.js
 - `parseDiceFormula(formula)` → `{ dice: [{die, sides}], staticBonus, hasDice, d1Count }`. Case-insensitive (`1D8` is a die). The single dice-string parser, used by `DiceContext.rollDice3D` and by the sheet's advantage/disadvantage bonus (a regex there used to drop negative modifiers, since a negative renders as `1d20+-2`). Sums **all** modifiers including negatives; folds `d1` dice into `staticBonus` (`d1Count` lets a caller rebuild the d1-only result shape); with no dice groups it still sums bare integers, so `'1'` → 1 and `'—'` → 0. A non-string input passes straight through, so the array form of `rollDice3D` keeps working. **A countless die is one die** — the regex is `/(\d*)d(\d+)/g` with `count = m[1] || 1`, so `'d10'` (the shape of `CLASSES[cls].hitDice`) parses as a single d10 rather than a flat +10; reading it as a modifier is what made level-up HP always roll maximum. See known-patterns-and-gotchas.md → "`CLASSES[cls].hitDice` is a bare `'d10'`".

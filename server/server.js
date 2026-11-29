@@ -16,6 +16,7 @@ const campaignRoutes = require('./routes/campaigns');
 const spellRoutes = require('./routes/spells');
 const equipmentRoutes = require('./routes/equipment');
 const homebrewRoutes = require('./routes/homebrew');
+const homebrewInboxRoutes = require('./routes/homebrewInbox');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -95,6 +96,8 @@ app.use('/api/characters', characterRoutes);
 app.use('/api/campaigns', requireDb, campaignRoutes);
 app.use('/api/spells', requireDb, spellRoutes);
 app.use('/api/equipment', requireDb, equipmentRoutes);
+// Files Claude (or anyone) drops into data/homebrew-inbox/ — the Homebrewer page imports them. No DB needed.
+app.use('/api/homebrew-inbox', homebrewInboxRoutes);
 app.use('/api/homebrew', requireDb, homebrewRoutes);
 
 app.get('/api/health', (req, res) => {

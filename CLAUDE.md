@@ -27,6 +27,7 @@
 ## Key Rules
 - Characters are local only (no sync toggle)
 - Equipment and spells use local JSON data by default
+- **Do not save equipment or spells to the MongoDB database.** The only exception is what syncing a player's character sheet needs: the read-only copy of a character shared with a campaign, including the homebrew items and spells that character uses (`CampaignSheet`). Don't add features that write the equipment/spell lists to the database, and don't run the Settings "Upload Data to Database" action or the seed scripts
 - Never define React components inside other components (causes focus loss bug)
 - Use `NumInput` for number inputs (prevents deselection bug)
 - Always normalize feat/feature arrays — they can contain objects `{prereq, desc}` from old saves

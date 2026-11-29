@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { resolveLoadAction } from '../utils/charSync';
+import { campaignRequest, getPlayerName } from '../utils/campaignApi';
 
 const STORAGE_PREFIX = 'ond-char-';
 const SYNC_DEBOUNCE = 1500; // ms before syncing to server
+const NOOP = () => {};
 
 /**
  * Local-first character storage.
@@ -19,7 +21,11 @@ const SYNC_DEBOUNCE = 1500; // ms before syncing to server
  * - All mutations go to local first, then debounce-sync to server
  * - The policy itself lives in `utils/charSync.js` (`resolveLoadAction`)
  */
-export function useCharacter(id, { syncEnabled = true } = {}) {
+export function useCharacter(id, { syncEnabled = true, sharedChar = null } = {}) {
+  // `sharedChar`: someone else's character, opened read-only from a campaign
+  // (pages/SharedSheet.jsx). It is shown as given — nothing is read from or written to
+  // localStorage or the server, and every mutator below is a no-op.
+  const isShared = !!sharedChar;
   const [char, setChar] = useState(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -75,7 +81,7 @@ export function useCharacter(id, { syncEnabled = true } = {}) {
 
   // Load character: local first, then server
   useEffect(() => {
-    if (!id) return;
+    if (!id || isShared) return;
     let cancelled = false;
 
     // Step 1: Read from local immediately
@@ -115,12 +121,33 @@ export function useCharacter(id, { syncEnabled = true } = {}) {
       });
 
     return () => { cancelled = true; };
-  }, [id, readLocal, writeLocal, syncToServer]);
+  }, [id, isShared, readLocal, writeLocal, syncToServer]);
 
   // Cleanup timer
   useEffect(() => {
     return () => { if (syncTimer.current) clearTimeout(syncTimer.current); };
   }, []);
+
+  // The campaign link (`campaignId`) is set from the campaign page, not from the sheet. If that
+  // happens in another tab while this sheet is open, pick it up — otherwise this tab's next save
+  // would write its older copy back and silently undo the link (or the unlink). Only that one
+  // field is taken; everything else in memory stays authoritative.
+  useEffect(() => {
+    if (!id || isShared) return;
+    const onStorage = (e) => {
+      if (e.key !== `${STORAGE_PREFIX}${id}` || !e.newValue) return;
+      let stored = null;
+      try { stored = JSON.parse(e.newValue); } catch { return; }
+      if (!stored || typeof stored !== 'object') return;
+      setChar(prev => {
+        if (!prev || prev.campaignId === stored.campaignId) return prev;
+        const { campaignId: _old, ...rest } = prev;
+        return stored.campaignId ? { ...rest, campaignId: stored.campaignId } : rest;
+      });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [id, isShared]);
 
   // Update character (local-first)
   const updateChar = useCallback((updater) => {
@@ -163,6 +190,9 @@ export function useCharacter(id, { syncEnabled = true } = {}) {
     if (data) syncToServer(data);
   }, [readLocal, syncToServer]);
 
+  if (isShared) {
+    return { char: sharedChar, loading: false, syncing: false, syncError: null, setChar: NOOP, updateField: NOOP, updateHp: NOOP, forceSync: NOOP };
+  }
   return { char, loading, syncing, syncError, setChar: updateChar, updateField, updateHp, forceSync };
 }
 
@@ -218,6 +248,14 @@ export function useCharacterList() {
 
   // Delete character from both local and server
   const deleteCharacter = useCallback(async (id) => {
+    // A character shared with a campaign: take its copy out of the campaign too (best effort —
+    // without the database this simply fails quietly). The player stays a member.
+    try {
+      const campaignId = JSON.parse(localStorage.getItem(`${STORAGE_PREFIX}${id}`) || 'null')?.campaignId;
+      const playerName = getPlayerName();
+      // characterId: only if THIS character is still the linked one.
+      if (campaignId && playerName) campaignRequest('POST', `${campaignId}/unlink`, { playerName, characterId: id });
+    } catch { /* corrupt entry — nothing to unlink */ }
     localStorage.removeItem(`${STORAGE_PREFIX}${id}`);
     // The sheet's per-character layout keys, and the navbar's "My Sheet" pointer — left
     // behind, the link opened "Character not found".

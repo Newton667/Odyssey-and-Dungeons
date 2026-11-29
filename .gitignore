@@ -9,3 +9,6 @@ server/uploads/
 .claude/
 package-lock.json
 Discord.md
+
+# Homebrew inbox items (local content, not code)
+server/data/homebrew-inbox/*.json

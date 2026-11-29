@@ -76,7 +76,8 @@ export const TYPE_FIELDS = {
     'aoeDetails'],
 };
 
-const META_FIELDS = ['_id', 'createdAt', 'updatedAt'];
+// `_inboxId` ties a record to its homebrew-inbox file (utils/homebrewInbox.js), so it must survive a re-save.
+const META_FIELDS = ['_id', 'createdAt', 'updatedAt', '_inboxId'];
 
 /** MUTATION path. Never normalizes, never drops. */
 export function readHomebrewRaw() {
@@ -86,9 +87,23 @@ export function readHomebrewRaw() {
   } catch { return []; }
 }
 
+// Homebrew that belongs to SOMEONE ELSE's character: the items and spells bundled with a sheet
+// shared through a campaign (pages/SharedSheet.jsx sets this while that sheet is on screen and
+// clears it on the way out). It lives in memory only — never written to storage, invisible to
+// the mutation path — and exists so their homebrew sword resolves on this machine. On a name
+// clash theirs wins: the sheet on screen is theirs.
+let sharedOverlay = [];
+export function setSharedHomebrew(items) {
+  sharedOverlay = Array.isArray(items) ? items.map(normalizeHomebrewItem).filter(Boolean) : [];
+}
+
 /** CONSUMPTION path. Normalizes; records it cannot understand are hidden, not deleted. */
 export function readHomebrew(opts = {}) {
   let out = readHomebrewRaw().map(normalizeHomebrewItem).filter(Boolean);
+  if (sharedOverlay.length) {
+    const theirs = new Set(sharedOverlay.map(i => i.name));
+    out = sharedOverlay.concat(out.filter(i => !theirs.has(i.name)));
+  }
   if (opts.type) out = out.filter(i => i.type === opts.type);
   if (opts.notType) out = out.filter(i => i.type !== opts.notType);
   return out;
@@ -384,6 +399,7 @@ export function sanitizeImported(data) {
   }
   const item = normalizeHomebrewItem(pruneToType(data));
   if (!item) return { ok: false, error: 'Share code did not contain a homebrew item.' };
+  delete item._inboxId;   // only the inbox sync sets this; pasted or file data must not claim a link
   // Field-level validation is a WARNING here, never a block. validateHomebrew encodes what a
   // *newly created* item needs; an imported record is somebody else's existing data, and may
   // predate a rule (e.g. a spell saved before `school` was required). Refusing it would make

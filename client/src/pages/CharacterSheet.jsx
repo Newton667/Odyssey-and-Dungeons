@@ -5,7 +5,7 @@ import { useCharacter } from '../hooks/useCharacterSync';
 import NumInput from '../components/NumInput';
 import DebouncedTextarea from '../components/DebouncedTextarea';
 import Tip from '../components/Tip';
-import { ABILITIES, ABBR, SKILLS_WITH_ABILITY, HIT_DICE, RARITY_COLORS, RARITY_ORDER, FEATS, FEAT_EFFECTS, FEAT_HP_PER_LEVEL, FEAT_ABILITY_BONUSES, FIGHTING_STYLES, FIGHTING_STYLE_CLASSES, WEAPON_MASTERIES, WEAPON_MASTERY_MAP, WEAPON_MASTERY_CLASSES, MULTICLASS_REQS, MULTICLASS_PROFICIENCIES, CANTRIPS_KNOWN, SPELLS_KNOWN, SPELL_WEAPON_RIDERS } from '../utils/dndConstants';
+import { ABILITIES, ABBR, SKILLS_WITH_ABILITY, HIT_DICE, RARITY_COLORS, RARITY_ORDER, FEATS, FEAT_HP_PER_LEVEL, FEAT_ABILITY_BONUSES, FIGHTING_STYLES, FIGHTING_STYLE_CLASSES, WEAPON_MASTERIES, WEAPON_MASTERY_MAP, WEAPON_MASTERY_CLASSES, MULTICLASS_REQS, MULTICLASS_PROFICIENCIES, CANTRIPS_KNOWN, SPELLS_KNOWN, SPELL_WEAPON_RIDERS } from '../utils/dndConstants';
 import { CLASS_LEVELS, CLASSES, NATURAL_WEAPONS, getSpellSlots, getExtraAttacks, getMulticlassSpellSlots, getClassLevels, getSubclassLevel, RACE_DEFENSES, getClassDefenses, spellcastingAbilityFor } from '../utils/classData';
 import { getCharClasses, getTotalLevel, isMulticlass, formatClasses, getHitDicePools, formatHitDice, getMulticlassExtraAttacks, getSpellcastingClasses, syncPrimaryFromClasses } from '../utils/multiclass';
 import { featureDescription } from '../utils/featureDescriptions';
@@ -19,6 +19,10 @@ import { allowedSpellClasses, spellMatchesClasses, extraSpellNames, getAlwaysPre
 import { subclassPickPatch, buildSubclassPanel } from '../utils/subclassPanel';
 import { queryLocalEquipment, queryLocalSpells, getLocalEquipmentByName, getAllLocalSpells } from '../data/localDataService';
 import { readHomebrew, matchesEquipCategory, defaultAmmoCount } from '../utils/homebrew';
+import { featEffectTotals, jackOfAllTradesBonus, initiativeModifier } from '../utils/campaign';
+import { encounterApi, getPlayerName, postCampaignRoll } from '../utils/campaignApi';
+import { useCampaignShare } from '../hooks/useCampaignShare';
+import CampaignTurnBar from '../components/CampaignTurnBar';
 
 const SKILLS = SKILLS_WITH_ABILITY;
 
@@ -52,7 +56,11 @@ function getLayout(charId) {
     return parsed;
   } catch { return DEFAULT_LAYOUT; }
 }
+// A sheet opened from a campaign (someone else's character) has an id starting with `shared-`.
+// Nothing about it is remembered on this device.
+const isSharedId = (charId) => String(charId || '').startsWith('shared-');
 function saveLayout(charId, layout) {
+  if (isSharedId(charId)) return;
   localStorage.setItem(`ond-layout-${charId}`, JSON.stringify(layout));
 }
 
@@ -63,6 +71,7 @@ function getSidebarWidth(charId) {
   } catch { return 340; }
 }
 function saveSidebarWidth(charId, w) {
+  if (isSharedId(charId)) return;
   localStorage.setItem(`ond-sidebar-${charId}`, String(w));
 }
 function getColumnCount(charId) {
@@ -72,6 +81,7 @@ function getColumnCount(charId) {
   } catch { return 2; }
 }
 function saveColumnCount(charId, count) {
+  if (isSharedId(charId)) return;
   localStorage.setItem(`ond-columns-${charId}`, String(count));
 }
 
@@ -322,14 +332,26 @@ function SpellCard({ spell, onClick }) {
   );
 }
 
-export default function CharacterSheet() {
-  const { id } = useParams();
+// `shared` (from pages/SharedSheet.jsx) = another player's character, shown read-only:
+// { char, viewId, backTo, playerName, updatedAt }. The sheet renders exactly as usual, but
+// useCharacter hands back no-op mutators, so nothing the viewer clicks changes or stores anything.
+export default function CharacterSheet({ shared = null }) {
+  const { id: routeId } = useParams();
+  const readOnly = !!shared;
+  const id = readOnly ? shared.viewId : routeId;
   const navigate = useNavigate();
   const { rollDice3D, rolling: diceRolling } = useDice();
-  const { char, loading, setChar: updateChar, updateField, updateHp } = useCharacter(id, { syncEnabled: false });
+  const { char, loading, setChar: updateChar, updateField, updateHp } = useCharacter(id, { syncEnabled: false, sharedChar: shared?.char });
 
-  // Remember last viewed character
-  useEffect(() => { if (id) localStorage.setItem('ond-last-character', id); }, [id]);
+  // Remember last viewed character (your own — never one opened from a campaign)
+  useEffect(() => { if (id && !readOnly) localStorage.setItem('ond-last-character', id); }, [id, readOnly]);
+  // While this sheet is open, keep the party's read-only copy of the character up to date.
+  useCampaignShare(char, !readOnly);
+  // Bumped after an Initiative roll is sent to the campaign, so the turn bar refreshes at once.
+  const [turnBarKick, setTurnBarKick] = useState(0);
+  // The latest character for callbacks that must not be rebuilt on every change (logRoll).
+  const charRef = useRef(null);
+  charRef.current = char;
   const [hpDelta, setHpDelta] = useState('');
   const [xpDelta, setXpDelta] = useState('');
   const [activeTab, setActiveTab] = useState(() => localStorage.getItem(`ond-tab-${id}`) || 'actions');
@@ -637,15 +659,19 @@ export default function CharacterSheet() {
     setRollToast(entry);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setRollToast(null), 4000);
-    if (char?.campaignId) {
-      const playerName = localStorage.getItem('ond-player-name') || 'Unknown';
-      fetch(`/api/campaigns/${char.campaignId}/rolls`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerName, characterName: char.name, avatarUrl: char.avatarUrl || '', label, formula, total, tag: tag || '' }),
-      }).catch(() => {});
+    if (char?.campaignId && !readOnly) {
+      const playerName = getPlayerName() || 'Unknown';
+      // No portrait in the roll: the campaign page shows the one from the shared sheet. (It used to
+      // send the whole base64 image with every roll, 200 of which live in the campaign document.)
+      postCampaignRoll(char.campaignId, { playerName, characterName: char.name, label, formula, total, tag: tag || '' });
+      // An Initiative roll goes straight into the campaign's turn order (a no-op when no
+      // encounter is running).
+      if (label === 'Initiative' && typeof total === 'number' && tag !== 'FAIL') {
+        encounterApi.setMine(char.campaignId, playerName, total, initiativeModifier(charRef.current))
+          .then(() => setTurnBarKick(k => k + 1));
+      }
     }
-  }, [char?.campaignId, char?.name, char?.avatarUrl]);
+  }, [char?.campaignId, char?.name, char?.avatarUrl, readOnly]);
 
   // Short Rest: spend hit dice to heal
   const doShortRest = useCallback(() => {
@@ -951,29 +977,18 @@ export default function CharacterSheet() {
     }
     return s;
   }, [char?.fightingStyle, char?.features, char?.classes, char?.class, char?.subclass]);
-  // Sum unconditional feat bonuses that feed into derived stats (e.g. Alert → initiative)
-  const featEffects = useMemo(() => {
-    const totals = { initiative: 0, passivePerception: 0, passiveInvestigation: 0 };
-    for (const name of featSet) {
-      const eff = FEAT_EFFECTS[name];
-      if (eff) for (const k in eff) totals[k] = (totals[k] || 0) + eff[k];
-    }
-    // Alert changed between editions: 2014 = flat +5 initiative (from FEAT_EFFECTS); 2024 = +proficiency bonus.
-    if (featSet.has('Alert') && char?.ruleset === '2024') totals.initiative = totals.initiative - 5 + profBonus;
-    return totals;
-  }, [featSet, char?.ruleset, profBonus]);
-  // Jack of All Trades (Bard): half proficiency, rounded down, on ability checks that
-  // don't already add proficiency — skills, passives and initiative (a DEX check).
-  const bardLevel = getCharClasses(char).find(c => c.class === 'Bard')?.level || 0;
-  const jackLevel = Number(Object.entries(getClassLevels('Bard', char?.ruleset)).find(([, fs]) => fs.includes('Jack of All Trades'))?.[0] || 2);
-  const jackBonus = bardLevel >= jackLevel ? Math.floor(profBonus / 2) : 0;
+  // Unconditional feat bonuses that feed derived stats (Alert → initiative, Observant → passives),
+  // and the Bard's Jack of All Trades. Both live in utils/campaign.js because the campaign's shared
+  // sheet summary and the initiative tracker need the very same numbers.
+  const featEffects = useMemo(() => featEffectTotals(char), [featSet, char?.ruleset, profBonus]);
+  const jackBonus = jackOfAllTradesBonus(char);
   // Proficiency part of a skill check: expertise doubles, proficiency adds, else Jack of All Trades.
   const skillProfBonus = (skill) => (char?.skillExpertise?.includes(skill) ? profBonus * 2
     : char?.skillProficiencies?.includes(skill) ? profBonus : jackBonus);
   const passivePerception = 10 + modVal(scores.wisdom ?? 10) + skillProfBonus('Perception') + featEffects.passivePerception;
   const passiveInvestigation = 10 + modVal(scores.intelligence ?? 10) + skillProfBonus('Investigation') + featEffects.passiveInvestigation;
   const passiveInsight = 10 + modVal(scores.wisdom ?? 10) + skillProfBonus('Insight');
-  const initiative = modVal(scores.dexterity ?? 10) + jackBonus + featEffects.initiative + (char?.initiativeBonus || 0);
+  const initiative = initiativeModifier(char);
   const dexMod = modVal(scores.dexterity ?? 10);
 
   // Auto-calculate AC from equipped armor
@@ -1065,7 +1080,7 @@ export default function CharacterSheet() {
   };
   // Per-class subclass view model for the Subclass tab and the header badges (plain call, not a hook).
   const subclassPanels = buildSubclassPanel(char);
-  const selectTab = (t) => { setActiveTab(t); localStorage.setItem(`ond-tab-${id}`, t); };
+  const selectTab = (t) => { setActiveTab(t); if (!readOnly) localStorage.setItem(`ond-tab-${id}`, t); };
   // Deep link from the Subclass tab to a Progression choice card: expand its row and card,
   // switch tabs, then scroll the row into view. Key formats match renderClassSection.
   const openProgressionAt = (cls, level, type, index) => {
@@ -3751,6 +3766,23 @@ export default function CharacterSheet() {
   return (
     <SheetCtx.Provider value={sheetCtx}>
     <div style={st.sheet}>
+      {/* Campaign bars. The right gap keeps them clear of the floating roll-log button (fixed, top right). */}
+      <div style={{ marginRight: '48px' }}>
+        {readOnly && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', padding: '8px 14px', marginBottom: '10px', borderRadius: '8px', background: 'rgba(96, 165, 250, 0.1)', border: '1px solid rgba(96, 165, 250, 0.4)', fontSize: '13px' }}>
+            <strong style={{ color: '#93c5fd' }}>Read-only</strong>
+            <span style={{ color: 'var(--text-dim)' }}>
+              This is {shared.playerName ? <><strong style={{ color: 'var(--text)' }}>{shared.playerName}</strong>'s character</> : 'another player\'s character'}, shared with the campaign.
+              You can look around and roll, but nothing you click changes it.
+            </span>
+            {shared.updatedText && <span style={{ marginLeft: 'auto', color: 'var(--text-dim)', fontSize: '12px' }}>Updated {shared.updatedText}</span>}
+          </div>
+        )}
+        {!readOnly && char.campaignId && (
+          <CampaignTurnBar campaignId={char.campaignId} kick={turnBarKick} diceRolling={diceRolling}
+            onRoll={() => doRollWithResult('Initiative', `1d20${initiative >= 0 ? '+' : ''}${initiative}`)} />
+        )}
+      </div>
       {/* ═══ HEADER ═══ */}
       <div style={st.header}>
         {char.avatarUrl ? (
@@ -3762,7 +3794,7 @@ export default function CharacterSheet() {
         )}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Link to="/characters" style={{ fontSize: '12px', color: 'var(--text-dim)' }}>← Back</Link>
+            <Link to={readOnly ? shared.backTo : '/characters'} style={{ fontSize: '12px', color: 'var(--text-dim)' }}>{readOnly ? '← Back to campaign' : '← Back'}</Link>
           </div>
           <h1 style={{ fontSize: '24px', margin: '2px 0 4px', lineHeight: 1 }}>{char.name}</h1>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -3779,7 +3811,8 @@ export default function CharacterSheet() {
             {char.alignment && <span className="badge" style={{ background: '#1a1a2e', border: '1px solid #3a3a6e', color: '#8080c0' }}>{char.alignment}</span>}
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0 }}>
+        {/* Rests, Level Up, layout and the editor change the character — hidden on a shared sheet. */}
+        <div style={{ display: readOnly ? 'none' : 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0 }}>
           <Tip text={char.inspiration
             ? 'You have Heroic Inspiration! Click to use it. Add 1d20 to any attack, save, or ability check you make.'
             : 'Grant Heroic Inspiration. When active, you can add 1d20 to any attack roll, saving throw, or ability check.'}>

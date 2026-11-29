@@ -19,6 +19,7 @@ Express entry point.
 - `/api/campaigns` → routes/campaigns.js *(behind `requireDb`)*
 - `/api/spells` → routes/spells.js *(behind `requireDb`)*
 - `/api/equipment` → routes/equipment.js *(behind `requireDb`)*
+- `/api/homebrew-inbox` → routes/homebrewInbox.js *(no DB; read-only files)*
 - `/api/homebrew` → routes/homebrew.js *(behind `requireDb`)*
 
 **Middleware / guards:**
@@ -139,7 +140,7 @@ Express entry point.
 }
 ```
 
-### Campaign.js (~54 lines)
+### Campaign.js (~75 lines)
 ```js
 {
   name: String (required),
@@ -160,9 +161,38 @@ Express entry point.
   sessions: [{ sessionNumber, date, summary, xpAwarded }],
   rollLog: [{ playerName, characterName, avatarUrl, label, formula, total, tag, timestamp }],
   // tag = '' | 'ADV' | 'DIS' | 'CRIT' | 'FAIL'
+  // avatarUrl: a short link at most — never an embedded image (cleanRollAvatar)
+  encounter: {                // initiative tracker; rules in server/initiative.js
+    active: Boolean,
+    round: Number,            // 0 = still rolling, nobody's turn yet
+    currentId: String,        // the combatant whose turn it is, by _id — never an index
+    combatants: [{ name, kind: 'player'|'npc', playerName, initiative: Number|null, bonus, order }],
+    startedAt: Date
+  },
   // timestamps: createdAt, updatedAt
 }
 ```
+
+### CampaignSheet.js (~40 lines)
+A read-only **copy** of one player's character, shared with their campaign. One per (campaign, player) — unique index `{ campaignId, playerName }`. The character itself is not here and is never rebuilt from this.
+```js
+{
+  campaignId: ObjectId (ref: Campaign, required, indexed),
+  playerName: String (required),
+  characterId: String,        // the owner's local character id
+  characterName: String,
+  summary: { race, classLabel, level, currentHp, maxHp, temporaryHp, armorClass,
+             initiativeBonus, passivePerception, speed, conditions: [String] },
+  sheetJson: String,          // the character as JSON TEXT (no portrait, no notes)
+  homebrewJson: String,       // the homebrew items/spells that character uses, as JSON text
+  avatarUrl: String,          // data:image/(png|jpeg|gif|webp);base64,… or an http(s) link
+  avatarSig: String,          // the client's fingerprint of the portrait it last sent
+  hasAvatar: Boolean,         // a usable portrait is stored (a refused one keeps its sig but has no image)
+  charUpdatedAt: String,      // the character's own updatedAt when it was shared
+  // timestamps: createdAt, updatedAt
+}
+```
+> **Why JSON text:** a character carries maps keyed by item and feature names (`ammo`, `featureUses`, `levelChoices`), and MongoDB/Mongoose treat `.` and `$` in field names specially. Text round-trips anything.
 
 ### Spell.js (~33 lines)
 ```js
@@ -278,8 +308,10 @@ Character CRUD with local JSON file backend.
 
 **Id safety:** `router.param('id')` rejects ids not matching `/^[A-Za-z0-9_-]+$/` (400), and `charFile(id)` resolves the path and refuses anything outside `data/characters/`. Express decodes `%2F` in params, so without this `..%2F..%2Fpackage` reached files outside the folder. POST and PUT set `_id` **after** spreading the body, so a body `_id` can't desync the stored id from the filename.
 
-### routes/campaigns.js (~172 lines)
+### routes/campaigns.js (~515 lines)
 Campaign CRUD with multiplayer features. Requires MongoDB.
+
+Several servers (one per player) write the same campaign document. So: `mutateCampaign(id, fn)` loads (without `rollLog`), applies `fn`, calls **`campaign.increment()`** (so the save is "only if nobody saved since I loaded"), saves, and **retries on Mongoose's `VersionError`** (up to 8 attempts, with a short random pause); a `fn` that changes nothing writes nothing. Roll posts are one atomic `$push` with `$slice: -200`. `PUT /:id` only applies `name, setting, dmName, description, status, notes, imageUrl` — players, rolls and the encounter have their own endpoints, so a stale copy of the campaign cannot overwrite them. `:sheetId` and `:cid` get the same malformed-ObjectId → 404 treatment as `:id`.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -289,12 +321,38 @@ Campaign CRUD with multiplayer features. Requires MongoDB.
 | PUT | `/api/campaigns/:id` | Update campaign |
 | DELETE | `/api/campaigns/:id` | Delete campaign |
 | POST | `/api/campaigns/join` | Join campaign (body: `joinCode`, `playerName`, `characterId?`, `characterName?`) — looked up by join code, no `:id` |
-| POST | `/api/campaigns/:id/leave` | Remove a player from the campaign (body: `playerName`) |
+| POST | `/api/campaigns/:id/leave` | Remove a player from the campaign (body: `playerName`) — also deletes their shared sheet and takes them out of a running encounter |
+| POST | `/api/campaigns/:id/unlink` | Stop sharing (body: `playerName`, `characterId?`): clears the player's character, deletes their shared sheet, takes them out of a running encounter. They stay a member. With `characterId`, does nothing unless that is the linked character (sent when a character is deleted) |
 | PATCH | `/api/campaigns/:id/player` | Update a player's linked character (body: `playerName`, `characterId?`, `characterName?`) |
 | POST | `/api/campaigns/:id/sessions` | Add session log entry (auto-numbers `sessionNumber`) |
 | POST | `/api/campaigns/:id/rolls` | Add roll to shared roll log (trims to last 200) |
 | GET | `/api/campaigns/:id/rolls` | Get rolls (`?since=` timestamp for polling, else last 50) |
-| GET | `/api/campaigns/:id/players` | Get player list + character summaries (polling) |
+| GET | `/api/campaigns/:id/players` | Get player list |
+| GET | `/api/campaigns/:id/live` | Everything the campaign page refreshes, in one request: `{ players, rolls, sheets, encounter }`. `?after=<roll _id>` returns only the rolls that come after that one **by position in the log** (all of the last 50 when the id is unknown) — not by timestamp, which each player's own server stamps. `sheets` only includes copies whose player is still linked to that character. `no-store` |
+
+**Shared character sheets** (validation: `server/campaignSheets.js`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/campaigns/:id/sheets` | Summaries only — no sheet body, no portrait; only copies whose player is still linked to that character |
+| PUT | `/api/campaigns/:id/sheets` | Share or refresh the caller's character (body: `playerName, characterId, characterName, summary, sheet, homebrew, charUpdatedAt, avatarSig, avatarUrl?, link?`). 403 unless `playerName` is a member. **`link: true`** makes it the player's character (sent only by the campaign page's picker). **Without it the call is a refresh and is accepted only for the character already linked — 409 otherwise**, re-checked after the copy is saved (a copy left by a refresh that lost that race is deleted). In a running encounter the player's combatant name and modifier follow; the campaign document is only written when something actually changed. Answers `{ sheet, needAvatar }` |
+| GET | `/api/campaigns/:id/sheets/:sheetId` | The whole copy: `{ …, character, homebrew }`. `?ifNewer=<updatedAt>` → `{ unchanged: true }` |
+| GET | `/api/campaigns/:id/sheets/:sheetId/avatar` | The portrait as an image (or a 302 to its web link; 404 when none). Cacheable — the page asks with `?v=<avatarSig>` |
+
+*Portrait handshake:* the body always carries `avatarSig`. `avatarUrl` present → stored (the fingerprint is kept even when the image is refused — too large, not a raster image — so it is not re-sent on every refresh; `hasAvatar` says whether there is an image). Absent and the stored fingerprint matches → kept. Absent and different → `needAvatar: true`, and the client sends it again with the image. An `/uploads/…` path (a file on the uploader's own machine) is read and stored as a data URL, since no other player could load it.
+
+**Initiative** (rules: `server/initiative.js`; every answer is the encounter in turn order: `{ active, round, currentId, combatants: [{ _id, name, kind, playerName, initiative, bonus }] }`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/campaigns/:id/encounter` | Current encounter (`active: false` + empty when none) |
+| POST | `/api/campaigns/:id/encounter/start` | Start with every member who has a character (modifier from their shared sheet). A running encounter is left alone unless `{ restart: true }` |
+| POST | `/api/campaigns/:id/encounter/end` | End and clear |
+| POST | `/api/campaigns/:id/encounter/combatants` | `{ name, count?, initiative?, bonus? }` adds creatures (1–20, numbered, sharing the initiative), or `{ playerName }` puts that member's character in. 409 when no encounter runs |
+| PATCH | `/api/campaigns/:id/encounter/combatants/:cid` | `{ initiative?, name?, bonus? }` — `initiative: null` clears it |
+| DELETE | `/api/campaigns/:id/encounter/combatants/:cid` | Remove; if it was their turn, the turn passes on |
+| POST | `/api/campaigns/:id/encounter/initiative` | A player's own roll: `{ playerName, initiative, bonus?, force? }`. Adds their character if it is not in the fight. **Does nothing, with 200, when no encounter runs** — the sheet calls it on every Initiative roll. Once turns are under way, an initiative that is already set is kept unless `force: true` (the tracker's own Reroll / typed value); a stray Initiative click on the sheet must not re-sort the order mid-fight |
+| POST | `/api/campaigns/:id/encounter/next` · `/prev` | Step the turn. `{ from }` names the turn the caller saw; if the turn has already moved, nothing happens (a double press advances once). 409 when no encounter runs |
 
 ### routes/spells.js (~63 lines)
 Spell CRUD. Requires MongoDB.
@@ -330,6 +388,28 @@ Homebrew CRUD with share code system. Requires MongoDB.
 | DELETE | `/api/homebrew/:id` | Delete homebrew item |
 | GET | `/api/homebrew/:id/export` | Get share payload for an item → `{ shareCode, shareString }` (base64 JSON) |
 | POST | `/api/homebrew/import` | Create a new item from a base64 `shareString` (body) |
+
+### initiative.js
+Pure turn-order rules, no mongoose/express. Tests: `node --test server/initiative.test.js`.
+- `sortCombatants(list)` — highest initiative first; not rolled (`null`) last; entries that are not objects are dropped; ties → higher modifier, then whoever was added first. (The rulebooks leave ties to the DM and the players; the DM can always type a different number.)
+- `advanceTurn(enc, dir)` → `{ currentId, round }` — no turn yet → top of the order, round 1; forward off the end → top, round + 1; backward off the top → bottom, round − 1, never before round 1; an unknown `currentId` restarts from the top without counting a round.
+- `turnAfterRemoval(enc, id)` — the pointer only moves when it was that combatant's turn
+- `playerCombatants(players, sheets)`, `npcNames(name, count, existingNames)` (never collides with a name already in the fight), `encounterView(enc)` (what the API sends), `cleanInitiative` (−99…999 or `null`), `cleanBonus`, `cleanName`.
+
+### campaignSheets.js
+Pure validation for shared sheets. Tests: `node --test server/campaignSheets.test.js`.
+- `cleanSheetUpload(body)` → `{ ok, value }` / `{ ok: false, error }` — strips an `avatarUrl` embedded in the sheet, serialises sheet and homebrew to text, caps sizes (sheet 1.5 MB, 200 homebrew entries), builds the summary from a fixed field list.
+- `cleanAvatarUrl` — keeps embedded **raster** images (png/jpeg/gif/webp — not SVG, which can carry script and is served back from this origin), http(s) links and `/uploads/` paths; anything else → `''`.
+- `parseAvatar(avatarUrl)` → bytes + mime, a redirect target, or `null`. `cleanRollAvatar` — a roll may carry a short link, never a `data:` URL.
+
+### routes/homebrewInbox.js + homebrewInbox.js
+The homebrew inbox: JSON files in `server/data/homebrew-inbox/` (or `HOMEBREW_INBOX_DIR`) that the Homebrewer page imports (client `utils/homebrewInbox.js`). Mounted **without** `requireDb`. Item files are gitignored (`server/data/homebrew-inbox/*.json`), so updates (`git reset --hard`) leave them alone; the folder's `README.md` documents the format.
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| GET | `/api/homebrew-inbox` | `{ entries: [{ id, hash, item }], errors: [{ file, error }] }`, `Cache-Control: no-store` |
+
+`readInbox(dir)` reads every `*.json` (skipping names starting with `_` or `.`, and files over 1 MB). A file holds one item or an array; the id is the file name without `.json`, plus `#<n>` for array entries; `hash` is a sha1 of the item's JSON. Never throws: a missing folder is empty, bad JSON and non-object entries go to `errors`. Validation is the client's (`sanitizeImported`). Tests: `node --test server/homebrewInbox.test.js`. Check files the way the page will with `node scripts/homebrew-inbox-check.mjs`.
 
 ---
 

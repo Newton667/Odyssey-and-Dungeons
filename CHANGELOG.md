@@ -28,6 +28,34 @@ All notable changes to OND (Odyssey & Dragons) will be documented in this file.
 
 ## vX.X.X — Unreleased
 
+## v1.11.0 — 2026-11-29
+
+### Added
+- **See each other's character sheets.** Link your character to a campaign (Campaigns → your campaign → Players → Link Character) and everyone in it can open a read-only copy of your sheet with **View Sheet** — stats, attacks, spells, inventory, features, all of it, including any homebrew items and spells the character uses. Your character still lives only on your device: the campaign gets a copy that your app keeps up to date while you play (HP, conditions and the rest follow along within a few seconds). Nobody else can change it, and your private Notes tab is not shared. **Stop Sharing** takes the copy back out.
+- **Initiative tracker.** A new Initiative tab on the campaign page. The DM presses Start Encounter and every player with a linked character is in the fight; players roll initiative from their own sheet as usual (or from the tracker, or type it in) and it lands in the order automatically. The DM adds monsters (one or a numbered group sharing one roll, as the rules have it), fixes or rerolls anyone's number, removes the fallen, and steps through turns and rounds; a player can end their own turn. Ties go to the higher initiative modifier. Once turns have started, an accidental Initiative click on your sheet does not reshuffle the order — reroll from the tracker if you mean it.
+- **Turn order on your character sheet.** While your campaign has an encounter running, a bar across the top of your sheet shows the order, the round and whose turn it is, lights up on your turn with an End Turn button, and offers Roll Initiative if you have not rolled yet.
+- **Party at a glance.** The campaign's Players tab now shows each shared character's portrait, level and class, HP (with temporary HP), AC, initiative modifier, passive Perception and active conditions — for every player, not just your own.
+- **Leave Campaign**, **Change Character** and a **Join** button for a campaign you are looking at but have not joined yet.
+
+### Changed
+- **The dice are now the real shapes, numbered like real dice.** The d10 is a proper ten-sided die with kite faces showing 0–9 (it used to be a stretched eight-sided die numbered 0–7). A d100 is thrown as two ten-sided dice, tens (00–90) and ones (0–9), the way you roll percentile at the table. The d4 has its numbers at the corners and you read the one pointing up. On the d6, d8, d12 and d20, opposite faces add up to 7, 9, 13 and 21. 6 and 9 have a bar under them so you can tell them apart upside down, numbers sit straight on their faces, and the d12's numbers are centred.
+- **Campaign pages refresh every 3 seconds** (was 5), in a single request.
+- The Settings → Database text now says what is shared: campaigns, the initiative order, rolls, and a read-only copy of each linked character.
+
+### Fixed
+- **The number on the die and the number in the roll history could be different.** For a d10 or d100 the result was a separate random number that had nothing to do with the face the die landed on. Every roll is now read off the die itself, and the face that lights up is the number that gets recorded. A 0 on a d10 counts as 10, as on a real one.
+- **d2, d3 and d5 rolls always came out as 1.** Those dice had no numbers on them. They now roll properly (a d3 is a cube with each number twice, a d5 a ten-sided die with each number twice).
+- **Rolls from your sheet never reached the campaign's roll log.** The sheet only posts rolls for a character that knows its campaign, and nothing ever told it — linking a character recorded it on the campaign but not on the character. Linking now does both, and a character linked before this update is fixed the next time you open the campaign page.
+- **The Players tab only showed your own character's HP and AC.** It asked your own computer for the other players' characters, which live on theirs. It now reads the copies they share.
+- **A roll could go missing from another player's roll log** when the two computers' clocks disagreed. New rolls are now found by their place in the log, not by the time on each computer.
+- **Portraits no longer travel inside every roll.** Each roll posted to a campaign used to carry the character's whole portrait image, and the campaign keeps the last 200 rolls. Rolls now carry no image; the roll log shows the portrait from the shared sheet.
+- **Two things happening at once in a campaign could lose one of them** (for example two players posting a roll in the same moment). Roll posts are now a single atomic update, and the other campaign changes retry when they collide.
+- Saving campaign notes can no longer overwrite the player list or the roll log with an older copy.
+- The Link Character list offered the server's backup copy of a character ahead of the one in your browser; it now offers your browser's copy, which is the real one.
+- **Claude can make homebrew for you.** Ask Claude for a homebrew item, weapon, armor, ammo or spell and it appears on the Homebrewer page by itself within a few seconds (or when you refresh the page), with a gold banner naming what was added or updated. Claude writes each item as a file in `server/data/homebrew-inbox/`; the page imports new and changed files into your homebrew, where they work like any other item (edit, duplicate, share, use on characters). Deleting one in the app keeps it deleted unless its file changes. Restart the app once after updating so the server picks this up.
+
+> Everyone in the group needs this version for sheet sharing and the initiative tracker: each player's app shares their own character and shows the turn order. Restart the app once after updating.
+
 ## v1.10.0 — 2026-10-18
 
 ### Added

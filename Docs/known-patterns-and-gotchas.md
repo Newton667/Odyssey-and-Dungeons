@@ -327,6 +327,18 @@ These are written by the character sheet and are **not** part of the editor's fo
 - The button's **label must render the same sanitized string it rolls**, or the text and the result disagree.
 - Read-time sanitising is deliberate: do not "fix" `equipment.json`, or it desyncs from `server/seed-magic-items.js`.
 
+### The number recorded must be the number showing on the die
+A roll's value is **read off the settled die** — `readDie(def, quaternion)` in `utils/diceGeometry.js` — and the glow goes on the labels that show that value. Never produce the value any other way.
+
+What went wrong before: the d10 and d100 were drawn as a stretched d8 with eight faces numbered 0–7 (00–70), and because that could not produce 1–10, `getTopFace` threw the face away and returned `Math.random()`. The die on screen and the roll history then disagreed almost every time. Two quieter cases of the same thing: a d2, d3 or d5 had no numbers at all and **always recorded 1**; and a d4, which never lands face-up, lit an arbitrary one of its three upward faces.
+
+Rules:
+- A die's mesh, physics body, labels and result all come from one definition (`getDieDef`). To add or change a die, change the definition — do not special-case a size inside `Dice3D.jsx`.
+- If a size has no fair solid, do **not** fall back to a random number behind a die that shows something else: print the pre-rolled number on the die (the `default` branch of `build`), or use a real construction (d3 = cube with each number twice, d100 = two d10s).
+- `onSettled` reports one result per *requested* die. A d100 is two physical dice; `combineParts` folds them (00 + 0 = 100).
+- A d10 shows **0 for ten**, as real ones do. The history says 10. This is the one place the digit on the face and the recorded number differ on purpose. **Owner's decision (2026-11-29): the dice follow real D&D dice** — do not "fix" this by printing 10, and keep the d100 as a tens die plus a ones die (00 + 0 = 100).
+- The no-WebGL fallback has no dice to read, so there it *is* a plain random number — nothing on screen can contradict it.
+
 ### One roll at a time — `rollDice3D` can return `null`
 `DiceContext` holds the pending `resolve` and the roll's static bonus in single-slot refs, and a new roll clears the previous roll's delivery timer. A second roll started mid-flight therefore used to swallow the first roll's result, leaving a stale number on the button.
 
@@ -420,7 +432,7 @@ In dev mode, the Vite dev server proxies `/api/*` requests to `localhost:3001`. 
 - `ond-last-character` — Last viewed character ID
 - `ond-dice-force` — Dice throw force level (1-4, default 2)
 - `ond-db-uri` — Cached MongoDB URI shown in the Settings UI
-- `ond-player-name` — Player display name used for campaign join / roll-log attribution
+- `ond-player-name` — Player display name used for campaign join / roll-log attribution. **It is the player's whole identity in a campaign** (no accounts): the campaign's `players[].playerName`, the shared sheet and the initiative combatant are all matched by this exact string
 
 ### Heavy Armor AC
 Heavy armor does NOT add DEX modifier. The `calcAC` useMemo must check subcategory. Subcategory strings are inconsistent — DB has "Heavy Armor" but local data may use "heavy". Always do case-insensitive matching with `.toLowerCase().includes('heavy')`.
@@ -430,9 +442,33 @@ Heavy armor does NOT add DEX modifier. The `calcAC` useMemo must check subcatego
 
 **Rule:** For display, derive class features from class data by level (`getClassLevels(class, ruleset)` for names, `CLASSES[class].features` + `listSubclassFeatures(class, subclass, ruleset, level)` for descriptions) rather than trusting `char.features`. The Actions tab's "Class Features & Actions" list does exactly this and merges any stored `char.features` extras on top. Filter bookkeeping rows with the `isNoise()` predicate: `ASI`, `Fighting Style`, and generic `<X> Feature` subclass placeholders (`Oath Feature`, `Domain Feature`, etc. — matched by `isSubclassPlaceholder`), which are replaced by the resolved subclass features. On the Progression rows, match placeholders with `isSubclassPlaceholder` **only**, never the whole noise predicate: it also matches `ASI` and would append the subclass feature twice on the 2014 Cleric 8 row.
 
+### Campaign sharing: the copy never flows back, and a shared sheet never writes
+Characters are local only (CLAUDE.md). A campaign holds a **read-only copy** of a linked character (`CampaignSheet`), built by `buildShare` and uploaded by the owner's app. Rules that keep it that way:
+
+- **Never read a `CampaignSheet` into a character.** Not on load, not as a "restore", not to fill a missing field. It lacks `notes` and the portrait by design, and it can be older than the local copy. The only consumers are the Players tab (summary) and `SharedSheet` (view).
+- **A sheet opened from a campaign must not write anything.** `CharacterSheet` gets it through `useCharacter(id, { sharedChar })`, whose mutators are no-ops, under the id `shared-<sheetId>`. Any **new** `localStorage.setItem` or `fetch` in `CharacterSheet.jsx` must be skipped for it — check `readOnly` (or `isSharedId(charId)` in the module-level layout helpers). The E2E check is: open a shared sheet, then confirm `localStorage` has no `ond-char-`, `ond-layout-`, `ond-columns-`, `ond-sidebar-`, `ond-tab-` or `ond-last-character` key for it.
+- **The shared homebrew overlay is memory-only.** `setSharedHomebrew` feeds `readHomebrew()` (consumption) and nothing else. Never route it through `readHomebrewRaw`/`writeHomebrew`, and always clear it on unmount, or another player's items leak into the viewer's own pages.
+- **The portrait travels separately, and never inside a roll.** A portrait is a base64 data URL inside the character. Sending it with every roll put up to 200 copies in the campaign document (MongoDB's limit is 16 MB per document). It is uploaded once per change (`avatarSig` handshake) into the `CampaignSheet`, and pages load it from `GET …/sheets/:sheetId/avatar`. An `/uploads/…` portrait is a file on its owner's machine — other players cannot load it; the route inlines it.
+- **Store the sheet as JSON text.** Character maps are keyed by item/feature names; a name with `.` or a leading `$` breaks or misbehaves as a MongoDB field name.
+- **Linking is two writes that must agree:** `players[].characterId` on the campaign and `campaignId` on the local character. The sheet posts rolls, shares itself and shows the turn bar **only** when the local character has `campaignId` — until sheet sharing was added nothing ever set it, so the roll log stayed empty for everyone. `setLocalCampaignLink` is the one function that writes it (and clears it from every other character); it does not bump `updatedAt`, because linking is not an edit.
+- **`char.campaignId` can change from outside the sheet** (the campaign page, possibly in another tab). `useCharacter` adopts that one field from the `storage` event; without it the open sheet's next save restores the old value.
+
+### Campaigns: every player has their own server — the database is the only shared thing
+There is no central OND server. `fetch('/api/characters/<someone else's id>')` asks **your own** machine, which has never seen that character; that is why the old Players tab only ever showed your own HP. Anything other players must see has to be written to MongoDB.
+
+Consequences for campaign routes:
+- **Several servers write one campaign document within the same second** (a roll, an initiative, "next turn"). Use `mutateCampaign` (versioned save + retry), or a single atomic update (`$push` with `$slice` for the roll log). Plain `findById` → change → `save()` is **not** safe, and not for the reason you would expect: Mongoose's built-in versioning only covers *some* array changes. Replacing a whole sub-document (`c.encounter = {…}`) or setting a plain field saves with no version check at all, and setting `combatants.N.field` checks `__v` but does not raise it. So "End Encounter" racing a player's roll wrote that roll into slot N of the new, empty list — MongoDB pads the gap with `null`s — and every later save of that campaign failed validation. `mutateCampaign` calls `campaign.increment()` before saving, which makes every changing save check **and** raise the version.
+- **Never accept a whole campaign back from a client.** `PUT /:id` whitelists its fields; a page that loaded the campaign a minute ago would otherwise overwrite the players, the roll log and the encounter.
+- **Whose turn it is is a combatant id, not an index.** The order re-sorts every time someone rolls, joins or is removed.
+- **Turn changes carry the turn the caller saw** (`{ from }`). The DM and the player whose turn it is can both press at once; without the check the turn skips somebody.
+- **A background refresh must never be able to link.** `PUT …/sheets` links a character only with `link: true`, which only the campaign page's picker sends. A refresh (the sheet's `useCampaignShare`, the campaign page's keep-current effect) is accepted only for the character that is already linked, and answers 409 otherwise. Before that rule, a refresh that overlapped "Stop Sharing" — or came from another tab or device still holding an old `campaignId` — silently re-created the share.
+- **Never compare timestamps made on different machines.** Each roll is stamped by its own player's server. "Rolls newer than the last one I have" lost every roll from a computer whose clock ran behind; the page now asks for what comes *after roll id X* in the log.
+- **A poll that was in flight during a local action is stale.** `CampaignView` drops it (`changeSeq`). Applying it once showed a just-unlinked character as linked again — and the keep-my-sheet-current effect then re-shared it, undoing the unlink on the server.
+- **Players update at different times.** A player on an older version keeps working (their server ignores fields it does not know and only saves the paths it changed), but shares no sheet and has no tracker until they update.
+
 ### Feat Effects on the Character Sheet
 Feats affect the sheet through two channels:
-1. **Additive derived-stat bonuses** — data-driven via the `FEAT_EFFECTS` table in `dndConstants.js` (e.g. `Alert: { initiative: 5 }`, `Observant: { passivePerception: 5, passiveInvestigation: 5 }`). `CharacterSheet` sums them in the `featEffects` useMemo (keyed on the normalized `featSet`) and adds them into `initiative` / `passivePerception` / `passiveInvestigation`.
+1. **Additive derived-stat bonuses** — data-driven via the `FEAT_EFFECTS` table in `dndConstants.js` (e.g. `Alert: { initiative: 5 }`, `Observant: { passivePerception: 5, passiveInvestigation: 5 }`). `CharacterSheet` sums them in the `featEffects` useMemo (keyed on the normalized `featSet`; the summing itself is `featEffectTotals(char)` in `utils/campaign.js`, shared with the campaign's sheet summary and the initiative tracker — as are `jackOfAllTradesBonus` and `initiativeModifier`) and adds them into `initiative` / `passivePerception` / `passiveInvestigation`.
 2. **Context-conditional effects** — evaluated inline where the sheet already knows the condition: `Medium Armor Master` raises the medium-armor DEX cap 2→3 in `calcAC` (only when medium armor is equipped; `featSet` is a `calcAC` dependency), and `Tavern Brawler` makes the Actions-tab Unarmed Strike die 1d4.
 
 **Rules:**
@@ -513,6 +549,8 @@ Every mutation rewrites the **whole array**, so a null-dropping read on a write 
 The array-level mutations (`upsertHomebrewRecord`, `removeHomebrewRecord`, `appendImportedRecord`) are exported pure functions rather than inline component logic, so the preservation property can actually be asserted — this repo has no jsdom and no testing-library, and a test cannot render the page or "perform a save". `charSync.js`'s `resolveLoadAction` is the same pattern.
 
 `requiresAttunement` is the legacy key; `attunement` (the `equipment.json` name) is canonical. `normalizeHomebrewItem` reads either and writes both, and `requiresAttunement` stays in `TYPE_FIELDS`' equipment list on purpose — `pruneToType` runs on every save, so removing it would strip the legacy key on the first re-save and break the downgrade path the alias exists to protect.
+
+**Homebrew inbox items are tracked by `_inboxId`, not `_id`.** The inbox sync (`utils/homebrewInbox.js`) finds the copy of a file by `_inboxId` and remembers each file's content hash in `ond-homebrew-inbox-seen`. Keep `_inboxId` in `META_FIELDS` (or an edit severs the link and the next file change adds a second copy), strip it from Duplicate and share codes (or a copy gets overwritten by the file), and never clear the seen-map to "fix" something — that re-imports every inbox item the user deleted. The server needs a restart to pick up a new route; an old server just 404s and the page ignores it.
 
 **A field rename is not a fix if nothing renders the field.** `Equipment.jsx` has two item lists and homebrew items only ever render through the thin one; canonicalising the attunement key was invisible until that block actually rendered it. Check *which* list reads a field before claiming a fix is user-visible.
 

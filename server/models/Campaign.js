@@ -18,6 +18,25 @@ const rollLogSchema = new mongoose.Schema({
   timestamp: { type: Date, default: Date.now },
 });
 
+// Initiative tracker. Rules live in server/initiative.js. `currentId` names the combatant whose
+// turn it is by id — never by position, because the order changes as people roll, join and leave.
+const combatantSchema = new mongoose.Schema({
+  name: { type: String, required: true },
+  kind: { type: String, enum: ['player', 'npc'], default: 'npc' },
+  playerName: { type: String, default: '' },      // kind 'player': whose character this is
+  initiative: { type: Number, default: null },    // null = not rolled yet
+  bonus: { type: Number, default: 0 },            // initiative modifier (roll + tie-break)
+  order: { type: Number, default: 0 },            // sequence added, the last tie-break
+});
+
+const encounterSchema = new mongoose.Schema({
+  active: { type: Boolean, default: false },
+  round: { type: Number, default: 0 },            // 0 = still rolling, nobody's turn yet
+  currentId: { type: String, default: '' },
+  combatants: { type: [combatantSchema], default: [] },
+  startedAt: { type: Date, default: null },
+}, { _id: false });
+
 const campaignSchema = new mongoose.Schema(
   {
     name: { type: String, required: true },
@@ -39,6 +58,8 @@ const campaignSchema = new mongoose.Schema(
       joinedAt: { type: Date, default: Date.now },
     }],
     rollLog: { type: [rollLogSchema], default: [] },
+
+    encounter: { type: encounterSchema, default: () => ({}) },
   },
   { timestamps: true }
 );

@@ -854,7 +854,7 @@ export default function Settings() {
           <h3 style={{ fontSize: '16px', marginBottom: '4px' }}>Shared Database</h3>
           <p style={{ fontSize: '13px', color: 'var(--text-dim)', marginBottom: '16px' }}>
             Everyone in your group connects to the <strong style={{ color: 'var(--text)' }}>same MongoDB database</strong>.
-            Each player runs the app locally but shares the same campaign data — campaigns, party HP and rolls are shared. Characters always stay on each player's own device.
+            Each player runs the app locally but shares the same campaign data — campaigns, the initiative order and rolls are shared. Characters always stay on each player's own device; linking one to a campaign shares a read-only copy of its sheet with that campaign.
           </p>
 
           <div style={{ marginBottom: '16px' }}>

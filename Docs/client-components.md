@@ -7,14 +7,29 @@ Top navigation bar visible on all pages.
 - Quick character access (last viewed character shortcut)
 - Responsive layout
 
-## Dice3D.jsx (~545 lines)
+## Dice3D.jsx (~500 lines)
 Three.js 3D dice renderer with physics simulation.
 - Uses Cannon.js for realistic physics (gravity, bounce, friction)
-- Supports: d4, d6, d8, d10, d12, d20, d100 (percentile)
+- **Shapes, numbering and result-reading come from `utils/diceGeometry.js`** — the mesh, the physics body and the recorded number are all built from the same die definition:
+
+  | Die | Shape | Numbering |
+  |---|---|---|
+  | d4 | tetrahedron | a number at each **corner** (every face shows its three); the result is the corner pointing up |
+  | d6 | cube | opposite faces add up to 7 |
+  | d8 | octahedron | opposite faces add up to 9 |
+  | d10 | pentagonal trapezohedron (ten kite faces) | 0–9, **0 counts as 10**; opposite faces add up to 9; odds round one point, evens round the other |
+  | d12 | dodecahedron | opposite faces add up to 13 |
+  | d20 | icosahedron | opposite faces add up to 21 |
+  | d100 | **two d10s**: a tens die (00–90) and a ones die (0–9) | tens + ones; 00 + 0 = 100 |
+  | d2, d3 | cube with each number on equally many faces | d3: 1-1, 2-2, 3-3 on opposite faces |
+  | d5 | d10 body, 1–5 twice | |
+  | anything else (d7, d30…) | d20 body | rolled fairly up front, that number on every face |
+
+- 6 and 9 carry a bar underneath on every die past the d6; numbers are oriented the way real dice print them (top toward a corner; on a d10 toward the pointed end)
+- **The recorded value is read off the settled die** (`readDie`) and the glow is put on the labels showing that value — never a second random number
 - Theme-aware materials (colors from DiceContext)
-- Resolves a Promise with the roll result once die settles
+- Resolves a Promise with the roll result once the dice settle — one result per *requested* die (a d100's two dice report one number)
 - **No WebGL:** the `WebGLRenderer` constructor throws when WebGL is unavailable; it is wrapped in `try/catch`, and the launch effect then calls `onSettled` with fair random values (no animation) so the roll still resolves
-- d100 results are uniform 1–100
 - Cleanup (it remounts per roll) disposes geometries/materials/textures and `mesh.clear()`s each die so the glow `pulse()` loop stops. It deliberately does **not** call `forceContextLoss()` — StrictMode remounts on the same canvas in dev and would get a dead context
 - Canvas renders in a fixed overlay
 - Multiple dice can roll simultaneously
@@ -24,10 +39,11 @@ Three.js 3D dice renderer with physics simulation.
   - Velocity and height multipliers (throw intensity)
 
 ### Key Functions:
-- `makeDieGeo(type)` — Creates Three.js geometry for each die type
-- `makeDieBody(geo, type, force)` — Creates Cannon.js physics body with force-adjusted damping
+- `makeDieGeo(def)` — flat-shaded triangles from the definition's faces (each face fanned from its first corner)
+- `makeDieBody(def, force)` — Cannon body: a `Box` for cube dice, otherwise a `ConvexPolyhedron` from the definition's real polygon faces; force-adjusted damping
 - `makeDieMaterial(theme)` — Creates themed material from DiceContext theme
-- `addFaceNumbers(mesh, geo, sides, theme)` — Adds number sprites to die faces
+- `makeLabel(…)` / `addFaceNumbers(mesh, def, theme)` — number planes on each face (three per face on a d4), tagged with `faceIndex` or `vertexIndex`
+- `readAndGlow(mesh, def, theme)` — `readDie` on the mesh's quaternion, glow on the matching labels, returns the value
 
 ### Props:
 - `diceToRoll` — Array of `{die, sides}` objects
@@ -72,7 +88,30 @@ Number input that prevents the deselection bug.
 - `value` — Controlled number value
 - `onChange(number)` — Callback with parsed number
 - `min`, `max` — Clamp bounds
+- `allowEmpty` — a blank box is a real answer: `onChange(null)` and the box stays blank, instead of snapping to `0`. For values that can be "not set yet" (an initiative nobody has rolled). Callers must handle `null`.
 - All other props passed through to `<input>`
+
+## InitiativeTracker.jsx (~210 lines)
+The campaign's initiative tracker (Initiative tab of `CampaignView`).
+
+**Props:** `campaignId`, `encounter` (`{ active, round, currentId, combatants }`, already in turn order from the server), `onEncounter(view)` (called with the fresh encounter after every action), `onError(message)`, `players`, `playerName`, `isDm`, `myBonus` (the viewer's own initiative modifier, or `null`).
+
+- **No encounter:** the DM gets Start Encounter; players get a line saying the DM starts it.
+- **DM:** Begin Combat / Next Turn / Back, End Encounter (inline confirm), reroll or type any initiative, remove a combatant, add creatures (`AddCreatureForm`: name, how many, modifier, initiative — blank = `quickD20(modifier)`, a group shares the roll), and put a benched member's character into the fight.
+- **Player:** Roll (3D dice with their own modifier; also posted to the roll log) or type their own initiative — both sent with `force`, so they also work mid-fight — and **End Turn** on their turn. No controls on anyone else's row.
+- `round === 0` / empty `currentId` means "still rolling" — the header reads "Roll for initiative" and the DM's button is Begin Combat.
+- The initiative box is `NumInput allowEmpty`; `setFor` ignores an unchanged value, so focusing and leaving the box never writes.
+- "DM" is only what the UI offers (`players[].role === 'dm'` for this `ond-player-name`); there is no authentication behind it.
+- `CombatantRow` and `AddCreatureForm` are module-level components.
+
+## CampaignTurnBar.jsx (~105 lines)
+The turn order as a slim bar at the top of your own character sheet. Renders nothing unless the character's campaign has an encounter running.
+
+**Props:** `campaignId`, `kick` (change it to refresh now — the sheet bumps it after an Initiative roll), `onRoll` (roll Initiative on the sheet), `diceRolling`.
+
+- Polls `GET /api/campaigns/:id/encounter`: every 2.5 s during an encounter, 8 s otherwise, 30 s after a failure (no database / campaign gone), never while the browser tab is hidden.
+- A poll that was in flight when End Turn was pressed is dropped (`changeSeq`), so the button does not flicker back.
+- Chips in turn order (current = gold, yours = outlined); **Roll Initiative** until you have a number; **Your turn — End Turn** on your turn; a link to the tracker (`?tab=initiative`).
 
 ### Why This Exists:
 Standard controlled number inputs with `parseInt(e.target.value)` in onChange cause the input to lose focus on every keystroke because the parsed value differs from the raw text, triggering a re-render that replaces the input value.

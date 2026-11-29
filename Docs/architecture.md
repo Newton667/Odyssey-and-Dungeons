@@ -52,7 +52,7 @@ OND/
 ### Sync Flow (useCharacterSync hook)
 The `useCharacterSync` hook still contains debounced POST-to-server plumbing, but **it is effectively disabled in the shipped app**: the only call site is `CharacterSheet.jsx` (~line 74), which passes `{ syncEnabled: false }`. This matches the CLAUDE.md rule *"Characters are local only (no sync toggle)"* — the sync toggle was removed in v1.1.0. Treat the debounce diagram below as historical; it does not run.
 
-> **Deliberate:** `updateHp()` inside the hook fires `PATCH /api/characters/:id/hp` unconditionally — it does *not* check `syncEnabled` — so an HP change still attempts a background server write even though sync is "off." This is kept on purpose: `CampaignView` reads player HP from the server for the DM's view, and the load policy below makes the resulting `updatedAt` bump harmless.
+> **Deliberate:** `updateHp()` inside the hook fires `PATCH /api/characters/:id/hp` unconditionally — it does *not* check `syncEnabled` — so an HP change still attempts a background server write even though sync is "off." It keeps the local backup file's HP current; the load policy below makes the resulting `updatedAt` bump harmless. (It is **not** how a campaign sees HP — every player has their own server, so that never worked for anyone but yourself. Campaigns read the shared copy, see "Campaigns" below.)
 
 ### The server is a backup, never a source of truth
 `localStorage` (`ond-char-{id}`) holds the only complete copy of a character. The server's role is exactly two things:
@@ -72,7 +72,18 @@ Characters may hold a `classes` array (`[{class, subclass, level}]`) alongside t
 When a MongoDB URI is configured:
 - Equipment/Spells can be served from the database
 - Campaigns use MongoDB for multiplayer features
-- Characters are **not** synced to MongoDB (local files only)
+- Characters are **not** synced to MongoDB (local files only) — a campaign holds a read-only **copy** of a linked character, never the character
+
+### Campaigns (multiplayer)
+**Deployment shape:** every player runs their own copy of the app — their own browser *and* their own Express server — and all those servers point at **one shared MongoDB**. There is no central OND server and no login; a player is whoever their `ond-player-name` says they are. Anything "live" is therefore a document in MongoDB that every client polls (`GET /api/campaigns/:id/live`, every 3 s), and several servers may write the same campaign document in the same second.
+
+**Sharing a character is one-way, local → campaign.** `utils/campaign.js` `buildShare(char, homebrew)` builds the copy: the character without its portrait (sent once, separately) and without the free-text `notes`, a small `summary` for lists, and the homebrew items/spells the character uses. It is uploaded (`PUT /api/campaigns/:id/sheets` → a `CampaignSheet` document) when the player links the character, by `useCampaignShare` while they have the sheet open (2 s after each change), and by the campaign page when their local copy is newer. Nothing is ever read back into a character — the copy cannot change it, and neither can the people looking at it.
+
+**Viewing one:** `/campaigns/:id/sheet/:sheetId` → `SharedSheet.jsx` → the ordinary `CharacterSheet` with a `shared` prop. `useCharacter` then returns the copy and no-op mutators, the view runs under a `shared-<sheetId>` id so nothing keyed by id touches a real character, and the owner's homebrew is supplied through an in-memory overlay (`setSharedHomebrew`).
+
+**Initiative:** an `encounter` sub-document on the campaign. The rules are pure functions in `server/initiative.js`; the routes load → change → save with a retry on Mongoose's `VersionError` (`mutateCampaign`). The character sheet posts its Initiative roll to the tracker and shows the turn order (`CampaignTurnBar`).
+
+The link itself lives in two places that the campaign page keeps in step: `players[].characterId` on the campaign, and `campaignId` on the local character (which is what makes the sheet post rolls, share itself and show the turn bar).
 
 ## Versioning
 - Version is defined in `client/src/version.js` as `export const VERSION = 'vX.Y.Z'`

@@ -1,29 +1,26 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
+import { physicalDice, readDie, combineParts } from '../utils/diceGeometry';
 
-/* ── Die mesh factories ────────────────────────────────────── */
-function makeDieGeo(type) {
-  switch (type) {
-    case 'd4':  return new THREE.TetrahedronGeometry(0.55, 0);
-    case 'd6':  return new THREE.BoxGeometry(0.62, 0.62, 0.62);
-    case 'd8':  return new THREE.OctahedronGeometry(0.5, 0);
-    case 'd10': case 'd100': {
-      // Use a stretched octahedron — 8 faces, visually similar to a d10
-      // Scale Y to make it taller/pointer like a real d10
-      const geo = new THREE.OctahedronGeometry(0.45, 0);
-      const pos = geo.getAttribute('position');
-      for (let i = 0; i < pos.count; i++) {
-        pos.setY(i, pos.getY(i) * 1.3);
-      }
-      pos.needsUpdate = true;
-      geo.computeVertexNormals();
-      return geo;
+/* ── Die mesh factories ──────────────────────────────────────
+   Shapes, numbering and result-reading all come from utils/diceGeometry.js, so the mesh on
+   screen, the physics body and the number that gets recorded are the same die. */
+
+// Flat-shaded triangles for a die: each face (triangle, square, kite or pentagon) fanned from its
+// first corner.
+function makeDieGeo(def) {
+  const positions = [];
+  for (const f of def.faces) {
+    const [a, ...rest] = f.indices;
+    for (let i = 0; i < rest.length - 1; i++) {
+      positions.push(...def.vertices[a], ...def.vertices[rest[i]], ...def.vertices[rest[i + 1]]);
     }
-    case 'd12': return new THREE.DodecahedronGeometry(0.5, 0);
-    case 'd20': return new THREE.IcosahedronGeometry(0.52, 0);
-    default: return new THREE.BoxGeometry(0.62, 0.62, 0.62);
   }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
 }
 
 function makeDieMaterial(theme) {
@@ -67,45 +64,17 @@ function addEdgeLines(mesh, geo, theme) {
   mesh.add(line);
 }
 
-/* ── Three geometry → CANNON ConvexPolyhedron ──────────────── */
-function geoToConvex(geo) {
-  const pos = geo.getAttribute('position');
-  const idx = geo.getIndex();
-  const vMap = new Map();
-  const verts = [];
-  const remap = [];
-
-  for (let i = 0; i < pos.count; i++) {
-    const x = +pos.getX(i).toFixed(5);
-    const y = +pos.getY(i).toFixed(5);
-    const z = +pos.getZ(i).toFixed(5);
-    const k = `${x},${y},${z}`;
-    if (!vMap.has(k)) { vMap.set(k, verts.length); verts.push(new CANNON.Vec3(x, y, z)); }
-    remap[i] = vMap.get(k);
-  }
-
-  const faces = [];
-  const cnt = idx ? idx.count : pos.count;
-  for (let i = 0; i < cnt; i += 3) {
-    const a = idx ? remap[idx.getX(i)] : remap[i];
-    const b = idx ? remap[idx.getX(i + 1)] : remap[i + 1];
-    const c = idx ? remap[idx.getX(i + 2)] : remap[i + 2];
-    if (a !== b && b !== c && a !== c) faces.push([a, b, c]);
-  }
-
-  return new CANNON.ConvexPolyhedron({ vertices: verts, faces });
-}
-
-function makeDieBody(geo, type, force = 2) {
+function makeDieBody(def, force = 2) {
   let shape;
   try {
-    if (type === 'd6') {
+    if (def.shape === 'd6') {
       shape = new CANNON.Box(new CANNON.Vec3(0.31, 0.31, 0.31));
-    } else if (type === 'd10' || type === 'd100') {
-      // Stretched octahedron matching the visual geometry
-      shape = geoToConvex(geo);
     } else {
-      shape = geoToConvex(geo);
+      // The real faces (not triangles): cannon takes polygons wound counter-clockwise from outside.
+      shape = new CANNON.ConvexPolyhedron({
+        vertices: def.vertices.map(v => new CANNON.Vec3(v[0], v[1], v[2])),
+        faces: def.faces.map(f => [...f.indices]),
+      });
     }
   } catch {
     shape = new CANNON.Sphere(0.45);
@@ -123,119 +92,85 @@ function makeDieBody(geo, type, force = 2) {
   });
 }
 
-/* ── Number labels on each face ─────────────────────────────── */
-function addFaceNumbers(mesh, geo, sides, theme) {
+/* ── Number labels ───────────────────────────────────────────── */
+// One number, drawn on a small plane lying on a face. `up` is the in-face direction the top of
+// the number points; 6 and 9 get the bar real dice print under them.
+function makeLabel({ text, underline, position, normal, up, size, theme }) {
   const scale = theme?.numberScale ?? 1.1;
+  const cvs = document.createElement('canvas');
+  const cSize = Math.round(128 * Math.max(scale, 1));
+  cvs.width = cSize; cvs.height = cSize;
+  const ctx = cvs.getContext('2d');
 
-  // d10/d100 use an octahedron (8 faces) — label all 8 faces
-  const geoFaces = (sides === 10 || sides === 100) ? 8 : sides;
-  const trisPerFace = { 4: 1, 6: 2, 8: 1, 12: 3, 20: 1 }[geoFaces];
-  if (!trisPerFace) return;
-
-  // Number assignments per die type
-  let nums;
-  if (sides === 6) nums = [1, 6, 2, 5, 3, 4]; // opposite faces sum to 7
-  else if (sides === 10) nums = [0, 1, 2, 3, 4, 5, 6, 7]; // 8 octahedron faces
-  else if (sides === 100) nums = [0, 10, 20, 30, 40, 50, 60, 70]; // percentile
-  else nums = Array.from({ length: geoFaces }, (_, i) => i + 1);
-
-  const labelSize = ({ 4: 0.48, 6: 0.52, 8: 0.42, 10: 0.36, 100: 0.36, 12: 0.35, 20: 0.32 }[sides] || 0.3) * scale;
-
-  const pos = geo.getAttribute('position');
-  const idx = geo.getIndex();
-  const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3();
-
-  for (let f = 0; f < geoFaces; f++) {
-    const center = new THREE.Vector3();
-    const normal = new THREE.Vector3();
-    let vCount = 0;
-
-    for (let t = 0; t < trisPerFace; t++) {
-      const base = (f * trisPerFace + t) * 3;
-      const i0 = idx ? idx.getX(base)     : base;
-      const i1 = idx ? idx.getX(base + 1) : base + 1;
-      const i2 = idx ? idx.getX(base + 2) : base + 2;
-      va.fromBufferAttribute(pos, i0);
-      vb.fromBufferAttribute(pos, i1);
-      vc.fromBufferAttribute(pos, i2);
-      center.add(va.clone()).add(vb.clone()).add(vc.clone());
-      vCount += 3;
-      if (t === 0) {
-        normal.crossVectors(vb.clone().sub(va), vc.clone().sub(va)).normalize();
-      }
-    }
-    center.divideScalar(vCount);
-
-    const num = nums[f];
-    const cvs = document.createElement('canvas');
-    const cSize = Math.round(128 * Math.max(scale, 1));
-    cvs.width = cSize; cvs.height = cSize;
-    const ctx = cvs.getContext('2d');
-
-    ctx.fillStyle = theme?.textColor || '#f5e6c8';
-    const numStr = sides === 100 ? String(num).padStart(2, '0') : String(num);
-    const baseFs = numStr.length >= 2 ? 50 : 66;
-    const fs = Math.round(baseFs * scale);
-    ctx.font = `bold ${fs}px serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(numStr, cSize / 2, cSize / 2);
-
-    const label = new THREE.Mesh(
-      new THREE.PlaneGeometry(labelSize, labelSize),
-      new THREE.MeshBasicMaterial({
-        map: new THREE.CanvasTexture(cvs),
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      }),
-    );
-
-    label.userData = { faceIndex: f, number: num, normal: normal.clone() };
-    label.position.copy(center).addScaledVector(normal, 0.012);
-    label.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
-    mesh.add(label);
+  ctx.fillStyle = theme?.textColor || '#f5e6c8';
+  const baseFs = text.length >= 3 ? 40 : text.length === 2 ? 50 : 66;
+  const fs = Math.round(baseFs * scale);
+  ctx.font = `bold ${fs}px serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, cSize / 2, cSize / 2);
+  if (underline) {
+    const w = ctx.measureText(text).width;
+    const bar = Math.max(3, Math.round(fs * 0.07));
+    ctx.fillRect(cSize / 2 - w / 2, cSize / 2 + fs * 0.42, w, bar);
   }
+
+  const n = new THREE.Vector3(...normal);
+  const u = new THREE.Vector3(...up);
+  const label = new THREE.Mesh(
+    new THREE.PlaneGeometry(size * scale, size * scale),
+    new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(cvs),
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  label.position.set(...position).addScaledVector(n, 0.012);
+  // The plane's own +X / +Y / +Z become the face's right / up / outward directions.
+  label.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(u, n), u, n));
+  label.userData = { normal: n, size: size * scale };
+  return label;
 }
 
-/* ── Detect which face points up after settling ────────────── */
-function getTopFace(mesh, sides) {
-  const up = new THREE.Vector3(0, 1, 0);
-  const worldNormal = new THREE.Vector3();
-  let bestDot = -Infinity;
-  let bestLabel = null;
-
-  mesh.children.forEach(child => {
-    if (!child.userData?.normal) return;
-    worldNormal.copy(child.userData.normal);
-    worldNormal.applyQuaternion(mesh.quaternion);
-    const dot = worldNormal.dot(up);
-    if (dot > bestDot) {
-      bestDot = dot;
-      bestLabel = child;
+function addFaceNumbers(mesh, def, theme) {
+  def.faces.forEach((f, faceIndex) => {
+    if (f.corners) {
+      // d4: three numbers per face, one beside each corner.
+      for (const c of f.corners) {
+        const label = makeLabel({ text: c.label, underline: false, position: c.position, normal: f.normal, up: c.up, size: def.labelSize, theme });
+        label.userData.vertexIndex = c.vertexIndex;
+        mesh.add(label);
+      }
+      return;
     }
+    const label = makeLabel({ text: f.label, underline: f.underline, position: f.center, normal: f.normal, up: f.up, size: def.labelSize, theme });
+    label.userData.faceIndex = faceIndex;
+    mesh.add(label);
   });
+}
 
-  if (bestLabel) {
-    let value = bestLabel.userData.number;
-    if (sides === 10) {
-      // Octahedron has 8 faces numbered 0-7, map to 1-10
-      value = Math.floor(Math.random() * 10) + 1;
-    } else if (sides === 100) {
-      // A d100 is 1–100. The old "random tens digit × 10" could only ever give 10, 20, … 100.
-      value = Math.floor(Math.random() * 100) + 1;
-    }
-    return { value, label: bestLabel };
-  }
-  return { value: 1, label: null };
+/* ── Read a settled die, and light up what was read ─────────── */
+// The value comes from the die's own geometry (readDie) — never from a second random number.
+// Returns the value; the labels showing it (one face, or the three faces around a d4's top
+// corner) get the glow, so the lit number IS the recorded one.
+function readAndGlow(mesh, def, theme) {
+  const q = mesh.quaternion;
+  const r = readDie(def, [q.x, q.y, q.z, q.w]);
+  const winners = mesh.children.filter(ch => (
+    def.readBy === 'vertex' ? ch.userData?.vertexIndex === r.vertexIndex : ch.userData?.faceIndex === r.faceIndex
+  ));
+  // A d4 lights three small numbers crowded round one corner: tight glow, no wide halo.
+  const tight = def.readBy === 'vertex';
+  winners.forEach((label, i) => addGlowToFace(mesh, label, theme, i === 0, tight));
+  return r.value;
 }
 
 /* ── Add gold glow to the winning face ─────────────────────── */
-function addGlowToFace(mesh, label, sides, theme) {
+function addGlowToFace(mesh, label, theme, withLight = true, tight = false) {
   if (!label) return;
 
-  const scale = theme?.numberScale ?? 1.1;
-  const labelSize = ({ 4: 0.48, 6: 0.52, 8: 0.42, 12: 0.35, 20: 0.32 }[sides] || 0.3) * scale;
+  const labelSize = label.userData.size;
   const normal = label.userData.normal;
 
   const glowColor = theme?.glowColor || '#c9a227';
@@ -245,7 +180,7 @@ function addGlowToFace(mesh, label, sides, theme) {
 
   // Glow disc behind the number
   const glow = new THREE.Mesh(
-    new THREE.CircleGeometry(labelSize * 0.9, 32),
+    new THREE.CircleGeometry(labelSize * (tight ? 0.45 : 0.9), 32),
     new THREE.MeshBasicMaterial({
       color: glowColor,
       transparent: true,
@@ -271,16 +206,18 @@ function addGlowToFace(mesh, label, sides, theme) {
   );
   halo.position.copy(label.position).addScaledVector(normal, -0.005);
   halo.quaternion.copy(label.quaternion);
-  mesh.add(halo);
+  if (!tight) mesh.add(halo);
 
   // Tint the winning number to glow color
   label.material.color.set(glowColor);
   label.material.needsUpdate = true;
 
-  // Point light for the glow effect
-  const light = new THREE.PointLight(glowColor, 2 * gi, 2.5);
-  light.position.copy(label.position).addScaledVector(normal, 0.3);
-  mesh.add(light);
+  // Point light for the glow effect (one per die — a d4 lights three labels)
+  if (withLight) {
+    const light = new THREE.PointLight(glowColor, 2 * gi, 2.5);
+    light.position.copy(label.position).addScaledVector(normal, 0.3);
+    mesh.add(light);
+  }
 
   // Pulsing number glow animation
   if (gi > 0.3 && theme?.glowPulse !== false) {
@@ -441,23 +378,30 @@ export default function Dice3D({ diceToRoll, onSettled, fading, force = 2, diceT
     S.dice.forEach(({ mesh, body }) => { S.scene.remove(mesh); S.world.removeBody(body); });
     S.dice = [];
 
+    // The physical dice to throw. One per requested die, except a d100: that is two ten-sided
+    // dice (tens and ones), as at the table.
+    const physical = [];
+    diceToRoll.forEach((d, reqIndex) => {
+      physicalDice(d.sides).forEach(def => physical.push({ def, reqIndex }));
+    });
+
     // Create new dice
-    diceToRoll.forEach((d, i) => {
-      const geo = makeDieGeo(d.die);
+    physical.forEach(({ def, reqIndex }, i) => {
+      const geo = makeDieGeo(def);
       const mat = makeDieMaterial(dt);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true;
       addEdgeLines(mesh, geo, dt);
-      addFaceNumbers(mesh, geo, d.sides, dt);
+      addFaceNumbers(mesh, def, dt);
 
-      const body = makeDieBody(geo, d.die, f);
+      const body = makeDieBody(def, f);
 
       // Force multipliers: 1=Gentle, 2=Normal, 3=Strong, 4=Mighty
       const fMul = { 1: 0.4, 2: 0.8, 3: 1.4, 4: 2.0 }[f] || 0.8;
       const hMul = { 1: 0.8, 2: 1, 3: 1.2, 4: 1.5 }[f] || 1;
 
       // Spread dice out, stagger spawn height
-      const spread = Math.min(diceToRoll.length, 6);
+      const spread = Math.min(physical.length, 6);
       const angle = (i / spread) * Math.PI * 2 + Math.random() * 0.5;
       const r = 0.8 + Math.random() * 0.8;
       body.position.set(
@@ -483,8 +427,16 @@ export default function Dice3D({ diceToRoll, onSettled, fading, force = 2, diceT
 
       S.scene.add(mesh);
       S.world.addBody(body);
-      S.dice.push({ mesh, body, die: d.die, sides: d.sides });
+      S.dice.push({ mesh, body, def, reqIndex });
     });
+
+    // Read every die where it lies, light the winning numbers, and report one result per
+    // REQUESTED die (a d100's two dice become one number).
+    const readResults = () => {
+      const parts = diceToRoll.map(() => []);
+      S.dice.forEach(({ mesh, def, reqIndex }) => { parts[reqIndex].push(readAndGlow(mesh, def, dt)); });
+      return diceToRoll.map((d, i) => ({ die: d.die, sides: d.sides, value: combineParts(d.sides, parts[i]) }));
+    };
 
     /* ── Animation loop ── */
     let settled = false;
@@ -513,14 +465,7 @@ export default function Dice3D({ diceToRoll, onSettled, fading, force = 2, diceT
           if (settleFrames > 15) {
             settled = true;
 
-            // Detect top faces and add glow
-            const results = S.dice.map(({ mesh, die, sides }) => {
-              const { value, label } = getTopFace(mesh, sides);
-              addGlowToFace(mesh, label, sides, dt);
-              return { die, sides, value };
-            });
-
-            onSettled?.(results);
+            onSettled?.(readResults());
           }
         } else {
           settleFrames = 0;
@@ -538,12 +483,7 @@ export default function Dice3D({ diceToRoll, onSettled, fading, force = 2, diceT
     const timeout = setTimeout(() => {
       if (!settled) {
         settled = true;
-        const results = S.dice.map(({ mesh, die, sides }) => {
-          const { value, label } = getTopFace(mesh, sides);
-          addGlowToFace(mesh, label, sides);
-          return { die, sides, value };
-        });
-        onSettled?.(results);
+        onSettled?.(readResults());
       }
     }, 6000);
 

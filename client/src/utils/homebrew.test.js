@@ -6,7 +6,7 @@ import {
   normalizeHomebrewItem, pruneToType, validateHomebrew, sanitizeImported,
   attunementChecked, setAttunement,
   matchesEquipCategory, resetFormForType,
-  serializeProperty, parseProperty, defaultAmmoCount,
+  serializeProperty, parseProperty, defaultAmmoCount, setSharedHomebrew,
 } from './homebrew';
 
 // Homebrew share codes. The old implementation was `btoa(JSON.stringify(data))`,
@@ -186,6 +186,31 @@ describe('readHomebrew / readHomebrewRaw / writeHomebrew', () => {
     ]));
     expect(readHomebrew({ type: 'spell' }).map(i => i.name)).toEqual(['Bolt']);
     expect(readHomebrew({ notType: 'spell' }).map(i => i.name)).toEqual(['Axe']);
+  });
+
+  it('a shared sheet\'s homebrew is readable while set, wins a name clash, and is never stored', () => {
+    localStorage.setItem('ond-homebrew', JSON.stringify([
+      { _id: 'a', type: 'weapon', name: 'Axe', damage: '1d6' },
+      { _id: 'b', type: 'spell', name: 'Bolt' },
+    ]));
+    setSharedHomebrew([
+      { type: 'weapon', name: 'Axe', damage: '2d6' },
+      { type: 'item', name: 'Their Ring' },
+      { type: 'monster', name: 'Unreadable' },
+      'junk',
+    ]);
+    try {
+      expect(readHomebrew().map(i => i.name)).toEqual(['Axe', 'Their Ring', 'Bolt']);
+      expect(readHomebrew({ notType: 'spell' }).find(i => i.name === 'Axe').damage).toBe('2d6');
+      expect(readHomebrew({ type: 'spell' }).map(i => i.name)).toEqual(['Bolt']);
+      // the mutation path and the stored list never see it
+      expect(readHomebrewRaw().map(i => i.name)).toEqual(['Axe', 'Bolt']);
+      expect(JSON.parse(localStorage.getItem('ond-homebrew'))).toHaveLength(2);
+    } finally {
+      setSharedHomebrew(null);
+    }
+    expect(readHomebrew().map(i => i.name)).toEqual(['Axe', 'Bolt']);
+    expect(readHomebrew().find(i => i.name === 'Axe').damage).toBe('1d6');
   });
 
   it('returns [] for unparseable and non-array stored values', () => {

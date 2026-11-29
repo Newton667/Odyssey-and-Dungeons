@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 
-export default function NumInput({ value, onChange, min, max, style, onKeyDown, ...props }) {
+// `allowEmpty`: a blank box is a real answer (onChange(null)) instead of snapping to 0 — for values
+// that can be "not set yet", like an initiative nobody has rolled.
+export default function NumInput({ value, onChange, min, max, style, onKeyDown, allowEmpty = false, ...props }) {
   const [raw, setRaw] = useState(String(value ?? ''));
   const focused = useRef(false);
   useEffect(() => { if (!focused.current) setRaw(String(value ?? '')); }, [value]);
@@ -9,6 +11,7 @@ export default function NumInput({ value, onChange, min, max, style, onKeyDown, 
   // parseInt('0') is 0 (falsy) — must not fall through to `min`, or a 0/empty entry
   // would snap to the minimum (e.g. -10 on a bonus box). Treat only NaN as "empty → 0".
   const commit = () => {
+    if (allowEmpty && String(raw).trim() === '') { setRaw(''); onChange(null); return; }
     let v = parseInt(raw, 10);
     if (Number.isNaN(v)) v = 0;
     if (min != null) v = Math.max(min, v);

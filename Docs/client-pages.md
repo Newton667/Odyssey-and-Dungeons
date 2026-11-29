@@ -133,6 +133,7 @@ Custom content creator.
 - **Duplicate** button next to Edit; the list is sorted by type then name.
 - A failed write (storage full) keeps the form open with the user's input and says so.
 - All data saved to localStorage (`ond-homebrew` key)
+- **Homebrew inbox.** On open and every 4 s while the tab is visible (`INBOX_POLL_MS`), `syncHomebrewInbox()` (`utils/homebrewInbox.js`) pulls `GET /api/homebrew-inbox` and merges new/changed files into `ond-homebrew`; a change bumps `inboxRev`, which re-runs `load()` with the current filter and search. A gold banner lists what was added / updated / incomplete / rejected until dismissed, and a red line lists inbox files that couldn't be read. An offline server or one without the route is silently ignored. Items show "by Claude" unless the file sets `createdBy`. Duplicate and the share code drop `_inboxId`, so a copy is the user's own
 - Homebrew items appear in Spells/Equipment browsers, the character sheet, and the character editor's spell override search
 
 **Spell fields:** Level, school, casting time, range, duration, damage type, attack type (melee/ranged), saving throw (STR-CHA) + save effect, concentration, ritual, AOE (shape + size), components (V/S/M + material), classes (multi-select), damage formula + scaling, higher levels description
@@ -152,12 +153,30 @@ Campaign list page.
 - Shows existing campaigns as cards
 - Links to CampaignView for details
 
-## CampaignView.jsx (~321 lines)
-Single campaign detail page.
-- Join code for multiplayer
-- Session log with date/notes
-- Party member list
-- Shared roll log (polls for updates)
+## CampaignView.jsx (~520 lines)
+Single campaign page. Tabs: **Players, Initiative, Rolls, Sessions, Notes** — the open tab is in the URL (`?tab=initiative`), so the sheet's turn bar can link straight to the tracker.
+
+- **One refresh for everything live:** `GET /api/campaigns/:id/live` every 3 s (skipped while the browser tab is hidden) returns players, new rolls (`?after=<newest roll id it has>`), shared-sheet summaries and the encounter. A response that was in flight while this page changed something is dropped (`changeSeq`) — see the gotchas file, "Campaign sharing".
+- **Players tab** — a `PlayerCard` per member, filled from the *shared sheet summary* (portrait, level, class, HP + temp HP, AC, initiative modifier, passive Perception, conditions, "Updated 3 min ago"). **View Sheet** opens `SharedSheet`; on your own card it is **Open My Sheet** (your real character). Your own card also has Link / Change Character, Stop Sharing and (non-DM) Leave Campaign with an inline confirm.
+- **Link = share.** Picking a character uploads its copy (`shareCharacter(…, { link: true })` — the only place that links) and writes `campaignId` onto the local character (`setLocalCampaignLink`). The picker offers this browser's characters first; a server-backup copy only for a character this browser has never opened.
+- **Keeps your copy current:** while the page is open, an effect re-uploads your linked character when the local one is newer than the shared one (`needsReshare`) or nothing is shared yet — which is also what brings a character linked before sheet sharing existed up to date — and makes sure the local character carries `campaignId`.
+- **Initiative tab** — `components/InitiativeTracker.jsx` (see client-components.md). A red dot on the tab while an encounter runs.
+- **Rolls tab** — shared roll log; each entry's portrait comes from the roller's shared sheet.
+- **Not a member yet:** a banner with "Join as <name>".
+- Module-level sub-components: `Portrait` (image with a fall-back initial), `Stat`, `PlayerCard`, `LinkCharacterBtn`.
+
+## SharedSheet.jsx (~90 lines)
+Route `/campaigns/:id/sheet/:sheetId` — another player's character, read-only.
+- Fetches the shared copy (`GET /api/campaigns/:id/sheets/:sheetId`), re-checks every 5 s with `?ifNewer=` (the server answers `{ unchanged: true }`), and renders `<CharacterSheet shared={…} />`.
+- Sets the owner's bundled homebrew as an in-memory overlay (`setSharedHomebrew`) **before** the sheet renders and clears it on unmount.
+- Gives the sheet the character under the id `shared-<sheetId>`, with the portrait pointed at the campaign's avatar endpoint and no `campaignId`.
+- Remounts the sheet (React `key`) when the inventory changes, because the sheet looks item details up once per mount.
+
+### CharacterSheet in read-only mode (`shared` prop)
+`shared = { char, viewId, backTo, playerName, updatedText }`. The sheet renders as usual, but: `useCharacter` returns no-op `setChar`/`updateField`/`updateHp`; nothing is written to localStorage (`ond-last-character`, `ond-tab-*`, and the layout/sidebar/column saves all skip a `shared-` id); rolls are not posted to the campaign; a blue "Read-only" banner replaces the action buttons (rests, Level Up, layout edit, editor are hidden); Back returns to the campaign. Controls further down the sheet still look live — they simply do nothing.
+
+### CharacterSheet campaign hooks (your own sheet)
+When the character has a `campaignId`: `useCampaignShare` keeps the shared copy fresh; `logRoll` posts each roll to the campaign's roll log and sends an **Initiative** roll (normal, advantage or disadvantage) to the tracker — which takes it while everyone is still rolling, and ignores it once turns are under way if you already have a number (reroll from the tracker instead); `CampaignTurnBar` shows the turn order above the header.
 
 ## Settings.jsx (~1084 lines)
 App settings with 3 tabs:

@@ -8,7 +8,7 @@ A local-first D&D 5e companion web app: character sheets, a spell/equipment refe
 - **3D physics dice** — every roll uses a Three.js + Cannon-es physics-based dice tray, logged to an in-sheet roll log
 - **Spell & equipment browsers** backed by local JSON data, with filters for level/school/class/category/rarity
 - **Homebrew creator** for custom spells, weapons, armor, items, and ammo, with a visual dice-formula builder and share/import via base64 codes
-- **Campaigns** with join codes, session logs, shared roll log, and party member tracking (requires MongoDB)
+- **Campaigns** with join codes, read-only sharing of each player's character sheet, an initiative tracker, session logs, a shared roll log, and party tracking (requires MongoDB)
 - **Themes** — 17 UI presets plus custom color overrides, and separate dice theme customization
 - **Character creation wizard** covering race, class, ability scores (point buy), skills, background, description, equipment, and spells
 

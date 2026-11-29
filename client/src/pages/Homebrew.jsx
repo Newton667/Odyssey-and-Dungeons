@@ -12,6 +12,10 @@ import {
 import { WEAPON_MASTERIES } from '../utils/dndConstants';
 import { getLocalEquipmentByName, getAllLocalSpells } from '../data/localDataService';
 import NumInput from '../components/NumInput';
+import { syncHomebrewInbox } from '../utils/homebrewInbox';
+
+// How often the open page checks the server's homebrew inbox for new or changed files.
+const INBOX_POLL_MS = 4000;
 
 const TYPES = [
   { key: 'weapon', label: 'Weapon' },
@@ -253,6 +257,11 @@ export default function Homebrew() {
   const [storageError, setStorageError] = useState('');
   const [expanded, setExpanded] = useState(null);
   const [formErrors, setFormErrors] = useState({});
+  // Homebrew inbox (server/data/homebrew-inbox/): bumping inboxRev re-runs load() with the
+  // current filter/search; inboxNotice is the latest "added/updated" banner, kept until dismissed.
+  const [inboxRev, setInboxRev] = useState(0);
+  const [inboxNotice, setInboxNotice] = useState(null);
+  const [inboxFileErrors, setInboxFileErrors] = useState('');
 
   const load = () => {
     let data = readHomebrew();
@@ -266,7 +275,31 @@ export default function Homebrew() {
     setLoading(false);
   };
 
-  useEffect(() => { load(); }, [filter, search]);
+  useEffect(() => { load(); }, [filter, search, inboxRev]);
+
+  // Pull new/changed inbox items on open and every few seconds while the tab is visible.
+  // A server without the route (or offline) resolves to null and is ignored.
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      if (document.visibilityState === 'hidden') return;
+      const r = await syncHomebrewInbox();
+      if (!alive || !r) return;
+      setInboxFileErrors(r.fileErrors.map(e => `${e.file}: ${e.error}`).join(' · '));
+      if (r.storageFull) {
+        setStorageError("Could not add homebrew from the inbox — your browser's storage is full.");
+        return;
+      }
+      if (r.changed || r.rejected.length) {
+        setInboxNotice({ added: r.added, updated: r.updated, rejected: r.rejected, incomplete: r.incomplete });
+        if (r.changed) setInboxRev(v => v + 1);
+      }
+    };
+    tick();
+    const timer = setInterval(tick, INBOX_POLL_MS);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+
 
   const f = (key, val) => {
     setFormErrors({});
@@ -329,8 +362,9 @@ export default function Homebrew() {
     const all = readHomebrewRaw();
     const src = all.find(i => i && i._id === id);   // raw data may hold a null entry
     if (!src) return;
+    const { _inboxId, ...srcCopy } = src;   // a copy is the user's own, not the inbox file's
     const copy = {
-      ...JSON.parse(JSON.stringify(src)),
+      ...JSON.parse(JSON.stringify(srcCopy)),
       name: (src.name || 'Untitled') + ' (Copy)',
       _id: 'hb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
       createdAt: new Date().toISOString(),
@@ -365,7 +399,7 @@ export default function Homebrew() {
     setShareError('');
     const item = readHomebrewRaw().find(i => i && i._id === id);
     if (!item) return;
-    const { _id, createdAt, updatedAt, ...data } = item;
+    const { _id, createdAt, updatedAt, _inboxId, ...data } = item;
     let code;
     try {
       code = encodeShareCode(data);
@@ -450,6 +484,26 @@ export default function Homebrew() {
           </button>
         </div>
       </div>
+
+      {/* Homebrew inbox banner */}
+      {inboxNotice && (
+        <div className="card" data-testid="inbox-notice" style={{ marginBottom: '16px', borderColor: 'var(--gold)', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+          <div style={{ flex: 1, fontSize: '13px', lineHeight: 1.6 }}>
+            {inboxNotice.added.length > 0 && <div style={{ color: 'var(--gold)' }}>New homebrew: {inboxNotice.added.join(', ')}</div>}
+            {inboxNotice.updated.length > 0 && <div style={{ color: 'var(--gold)' }}>Updated: {inboxNotice.updated.join(', ')}</div>}
+            {inboxNotice.incomplete.map(x => (
+              <div key={x.name} style={{ color: 'var(--text-dim)' }}>{x.name} is missing: {x.missing.join('; ')}. Open Edit to complete it.</div>
+            ))}
+            {inboxNotice.rejected.map(x => (
+              <div key={x.id} style={{ color: '#f87171' }}>Couldn't add {x.name}: {x.error}</div>
+            ))}
+          </div>
+          <button className="btn btn-ghost" onClick={() => setInboxNotice(null)} style={{ padding: '2px 10px' }} aria-label="Dismiss">✕</button>
+        </div>
+      )}
+      {inboxFileErrors && (
+        <div style={{ color: '#f87171', fontSize: '12px', marginBottom: '12px' }}>Homebrew inbox files that couldn't be read — {inboxFileErrors}</div>
+      )}
 
       {/* Import */}
       {showImport && (
