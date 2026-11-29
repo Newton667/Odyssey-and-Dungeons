@@ -13,6 +13,23 @@ SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 # OND_REPO_URL lets the bootstrap be tested against a local checkout / snapshot repo.
 REPO_URL="${OND_REPO_URL:-https://github.com/Newton667/Odyssey-and-Dungeons.git}"
 
+# ─── Make sure there is a terminal ──────────────────
+# Started with no terminal at all — a file manager's "Run", or handed over from start.bat when
+# that was opened on Linux through Wine — nobody could answer the prompts or press Ctrl+C to stop
+# the servers. Reopen in a terminal window. OND_NO_TERMINAL=1 skips this (scripts, tests);
+# OND_IN_TERMINAL stops a terminal that gives us no tty from re-launching forever.
+if [ ! -t 0 ] && [ ! -t 1 ] && [ -z "${OND_NO_TERMINAL:-}" ] && [ -z "${OND_IN_TERMINAL:-}" ] \
+   && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+  export OND_IN_TERMINAL=1
+  for term in "xdg-terminal-exec" "konsole -e" "gnome-terminal --" "ptyxis --" "kgx -e" \
+              "xfce4-terminal -x" "mate-terminal -x" "kitty" "alacritty -e" "foot" "xterm -e"; do
+    if command -v "${term%% *}" >/dev/null 2>&1; then
+      # shellcheck disable=SC2086  # the option after the name is a separate word on purpose
+      exec $term bash "$SCRIPT_DIR/$SCRIPT_NAME"
+    fi
+  done
+fi
+
 echo
 echo "  ========================================"
 echo "    OND - Odyssey and Dragons"
@@ -29,31 +46,63 @@ open_url() {
 }
 
 # ─── Check Node.js ──────────────────────────────────
-# Every prompt is `read … || exit 1`: with no terminal (a file manager's "Run", stdin at EOF)
-# `read` returns 1 immediately and a bare loop would spin — re-opening the browser without bound.
-while ! command -v node >/dev/null 2>&1; do
-  echo "  [SETUP] Node.js is not installed."
-  echo "  Fedora/Nobara:  sudo dnf install nodejs npm"
-  echo "  Debian/Ubuntu:  sudo apt install nodejs npm"
-  echo "  Or download the LTS from https://nodejs.org/en/download"
-  echo "  Opening download page..."
-  open_url "https://nodejs.org/en/download"
+# Every prompt is `read … || exit 1`: with no terminal (stdin at EOF) `read` returns 1 immediately
+# and a bare loop would spin. And the download page is opened ONCE, never once per retry — a
+# retry loop must not be able to turn into a stream of browser windows.
+
+# Is `node` usable? nvm puts it on PATH from ~/.bashrc, which a launch from the desktop (or from
+# Wine) never reads, so load nvm when it is there before deciding Node.js is missing.
+have_node() {
+  command -v node >/dev/null 2>&1 && return 0
+  local nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+  if [ -s "$nvm_dir/nvm.sh" ]; then
+    export NVM_DIR="$nvm_dir"
+    set +u   # nvm.sh reads variables that may be unset
+    # shellcheck disable=SC1091
+    . "$nvm_dir/nvm.sh" >/dev/null 2>&1
+    set -u
+  fi
+  hash -r 2>/dev/null
+  command -v node >/dev/null 2>&1
+}
+
+asked=0
+until have_node; do
+  if [ "$asked" = 0 ]; then
+    echo "  [SETUP] Node.js is not installed."
+    echo "  Fedora/Nobara:  sudo dnf install nodejs npm"
+    echo "  Debian/Ubuntu:  sudo apt install nodejs npm"
+    echo "  Or download the LTS from https://nodejs.org/en/download"
+    echo "  Opening download page..."
+    open_url "https://nodejs.org/en/download"
+  else
+    echo "  Node.js still not found."
+    echo "  If you have just installed it, close this window and start again."
+  fi
+  asked=1
   echo
   read -rp "  Install Node.js LTS, then press Enter to continue... " _ || exit 1
   echo
 done
 
 # ─── Check Git ──────────────────────────────────────
+asked=0
 while ! command -v git >/dev/null 2>&1; do
-  echo "  [SETUP] Git is not installed."
-  echo "  Fedora/Nobara:  sudo dnf install git"
-  echo "  Debian/Ubuntu:  sudo apt install git"
-  echo "  Or download it from https://git-scm.com/downloads"
-  echo "  Opening download page..."
-  open_url "https://git-scm.com/downloads"
+  if [ "$asked" = 0 ]; then
+    echo "  [SETUP] Git is not installed."
+    echo "  Fedora/Nobara:  sudo dnf install git"
+    echo "  Debian/Ubuntu:  sudo apt install git"
+    echo "  Or download it from https://git-scm.com/downloads"
+    echo "  Opening download page..."
+    open_url "https://git-scm.com/downloads"
+  else
+    echo "  Git still not found."
+  fi
+  asked=1
   echo
   read -rp "  Install Git, then press Enter to continue... " _ || exit 1
   echo
+  hash -r 2>/dev/null
 done
 
 # ─── Check if app files exist ───────────────────────

@@ -404,6 +404,15 @@ Windows users cloning via `start.bat` may hit "dubious ownership" errors. The au
 ### `node_modules` is platform-specific — never share it across OSes without rebuilding
 Vite's rollup and esbuild install a native binary for the current OS as optional dependencies; a tree built on Windows fails on Linux with `Cannot find module @rollup/rollup-linux-x64-gnu` (and vice versa). This checkout lives on a shared NTFS partition and is used from both. `scripts/ensure-deps.js` owns the fix: it writes a marker `node_modules/.ond-platform` (`linux-x64`, `win32-x64`, …) and wipes + reinstalls the tree when the marker is missing or does not match the running `process.platform-process.arch`. Both launchers (`start.bat`, `start.sh`) and the root `postinstall` call it; **do not add a bare `npm install` to a launcher** — it does not repair a foreign tree. `node --test scripts/ensure-deps.test.js` covers the decision logic (it deliberately runs on Node's built-in runner, because vitest itself cannot start on a foreign tree).
 
+### Launchers: a retry loop must never open a window per pass, and must end without a key press
+`pause` (bat) and `read` (sh) are not guaranteed to wait: with no keyboard attached they return at once. `start.bat`'s Node.js check was "not found → open the download page → `pause` → `goto START`"; opened on Linux, where `.bat` runs in Wine with no console, it opened nodejs.org about 13 times a second until the session was killed. Rules, for both launchers:
+- open a URL **once** per run (first-pass branch in the bat, the `asked` flag in the sh), never inside the part of a loop that repeats;
+- count the passes and give up (`NODE_TRIES` / `GIT_TRIES` / `CLONE_TRIES` → `:GIVE_UP`), or leave when the prompt fails (`read … || exit 1`);
+- do not expect a retry in the same Windows window to see a fresh install — the window's `PATH` is older than the install. Look in the installers' folders (`:FIND_NODE`, `:FIND_GIT`);
+- `start.bat` checks for Wine first and hands over to `start.sh`.
+
+`node --test scripts/launchers.test.js` guards all of this, plus `start.bat`'s CRLF line endings and ASCII-only text. Details: `Docs/start-bat.md`.
+
 ### Batch: `%VAR%` inside a parenthesised block is expanded when the block is parsed
 `if %ERRORLEVEL% neq 0` after a command inside `( … )` tests the value from *before* the block was entered, not the command's result. Use `!ERRORLEVEL!` (`setlocal enabledelayedexpansion` is on in `start.bat`) or restructure with `goto` labels so the check is on its own line. This is what made `start.bat`'s "Download failed" branch unreachable — `git clone` could fail and the script carried on as if it had succeeded.
 

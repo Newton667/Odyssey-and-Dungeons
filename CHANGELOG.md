@@ -28,6 +28,14 @@ All notable changes to OND (Odyssey & Dragons) will be documented in this file.
 
 ## vX.X.X — Unreleased
 
+## v1.11.1 — 2026-11-29
+
+### Fixed
+- **`start.bat` could open the Node.js download page over and over without stopping.** On Linux, double-clicking `start.bat` opens it with Wine, where there is no Node.js and no keyboard, so its "install Node.js, then press any key" step repeated several times a second and opened a new browser window every time. Now: started through Wine, it starts the Linux launcher (`start.sh`) instead; and on any system, each download page is opened once only and the launcher gives up after a few tries instead of looping.
+- **After installing Node.js or Git, pressing a key in the launcher said "not installed" again** (and opened the download page again). A window that was already open cannot see a program installed after it started. `start.bat` now looks in the folders the installers use, so it carries on by itself; if it still cannot find the program it tells you to close the window and run it again.
+- **Starting `start.sh` without a terminal** (a file manager's "Run") left the app running with no window to answer its questions or stop it. It now opens itself in a terminal. It also finds a Node.js installed through nvm by itself, without `OND.desktop`.
+- A `start.bat` downloaded straight from GitHub had the wrong kind of line endings for Windows; the file is now stored exactly as Windows needs it.
+
 ## v1.11.0 — 2026-11-29
 
 ### Added

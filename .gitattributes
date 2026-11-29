@@ -1,4 +1,8 @@
 start.sh  text eol=lf
-start.bat text eol=crlf
+# start.bat is stored with CRLF line endings exactly as it must run (-text = git never converts
+# it). With "text eol=crlf" git stored it with LF and only a checkout produced CRLF, so the copy
+# people download straight from GitHub had LF endings - and cmd.exe cannot be trusted to find
+# GOTO / CALL labels in a batch file with LF endings.
+start.bat -text
 *.sh      text eol=lf
 *.desktop text eol=lf
