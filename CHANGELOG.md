@@ -28,6 +28,11 @@ All notable changes to OND (Odyssey & Dragons) will be documented in this file.
 
 ## vX.X.X — Unreleased
 
+## v1.11.3 — 2026-11-29
+
+### Fixed
+- **Settings → Test Connection now says why the database is not connected**, instead of only "Server running but database not connected": no connection string saved on this computer yet (Test Connection only checks, Save Settings connects), a wrong username or password, the DM's database not accepting this computer's internet address (with the exact Atlas setting the DM has to change), or an app that was updated while it was running and still needs a restart.
+
 ## v1.11.2 — 2026-11-29
 
 ### Fixed

@@ -129,13 +129,27 @@ async function connectWithFallback(uri, connect, deps = {}) {
   return { result: await connect(standard), via: 'https-lookup' };
 }
 
-/** An error message a player can act on. Lookup failures get an explanation; the rest pass through. */
+/**
+ * An error message a player can act on. The three failures players actually hit are explained
+ * (with the original text in brackets, for whoever helps them); anything else passes through.
+ */
 function friendlyError(err) {
   const message = String((err && err.message) || err || 'unknown error');
-  if (!isSrvLookupFailure(err)) return message;
-  return `This computer could not look up the database's address, and the automatic workarounds did not help either. `
-    + `The connection string is probably fine. Try: turning a VPN off, restarting the router, or setting this computer's DNS server to 1.1.1.1 or 8.8.8.8. `
-    + `(${message})`;
+  if (isSrvLookupFailure(err)) {
+    return `This computer could not look up the database's address, and the automatic workarounds did not help either. `
+      + `The connection string is probably fine. Try: turning a VPN off, restarting the router, or setting this computer's DNS server to 1.1.1.1 or 8.8.8.8. `
+      + `(${message})`;
+  }
+  // Atlas's own wording when the cluster refuses this computer's internet address.
+  if (/isn't whitelisted|not whitelisted|IP whitelist|IP access list/i.test(message)) {
+    return `The database does not accept connections from this computer's internet address. `
+      + `The DM has to allow it in MongoDB Atlas: Security → Network Access → Add IP Address → Allow Access from Anywhere. `
+      + `(${message})`;
+  }
+  if (/bad auth|authentication failed/i.test(message)) {
+    return `The username or password in the connection string is wrong. Copy the whole string from the DM again. (${message})`;
+  }
+  return message;
 }
 
 module.exports = { PUBLIC_DNS, isSrvLookupFailure, buildStandardUri, parseDohAnswers, resolveOverHttps, connectWithFallback, friendlyError };

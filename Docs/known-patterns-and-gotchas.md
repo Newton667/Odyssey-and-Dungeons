@@ -411,6 +411,8 @@ A `mongodb+srv://` string does not name the servers; the driver finds them with 
 - The fallbacks run only for a lookup failure. A wrong password ("bad auth") or an address Atlas does not allow (server-selection timeout, "IP that isn't whitelisted") must surface as themselves, once.
 - To reproduce on any machine: `dns.setServers(['127.0.0.1:9'])` before connecting.
 - This is the *first* hurdle. Once the address resolves, Atlas still has to allow the player's IP (Network Access → Allow Access from Anywhere).
+- **"Database not connected" must always come with a reason.** Players report the red text verbatim, and a bare "not connected" sent everyone round in circles (2026-11-29). The server keeps the last failure (`dbProblem.error`) and `/api/health` returns it with `configured` and `version`; Settings turns those into an instruction. A new way to fail to connect should get a line in `friendlyError`.
+- **The page and the server update separately.** "Check Updates" replaces the files and the Vite page picks the new code up, but the running Node server keeps the old code until the app is restarted. Settings compares `/api/health`'s `version` with its own `VERSION` and says so.
 
 ### Launchers: a retry loop must never open a window per pass, and must end without a key press
 `pause` (bat) and `read` (sh) are not guaranteed to wait: with no keyboard attached they return at once. `start.bat`'s Node.js check was "not found → open the download page → `pause` → `goto START`"; opened on Linux, where `.bat` runs in Wine with no console, it opened nodejs.org about 13 times a second until the session was killed. Rules, for both launchers:

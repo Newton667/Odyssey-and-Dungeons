@@ -22,6 +22,17 @@ const { connectWithFallback, friendlyError } = require('./mongoConnect');
 // Connect the app's main database connection. A `mongodb+srv://` string needs a special DNS
 // lookup that many home networks refuse ("querySrv ECONNREFUSED …"); mongoConnect.js works
 // around that. A failed attempt is fully closed before the next one.
+// Why the database is not connected, for Settings → Test Connection (GET /api/health). Without it
+// the page could only say "not connected", and players could not tell a missing connection string
+// from a wrong password from an address the database refuses.
+const dbProblem = { error: '' };
+const APP_VERSION = (() => {
+  try {
+    const text = fs.readFileSync(path.join(__dirname, '..', 'client', 'src', 'version.js'), 'utf8');
+    return (text.match(/VERSION\s*=\s*'([^']+)'/) || [])[1] || '';
+  } catch { return ''; }
+})();
+
 const connectDatabase = (uri) => connectWithFallback(uri, async (u) => {
   try {
     await mongoose.connect(u, { serverSelectionTimeoutMS: 12000 });
@@ -115,7 +126,13 @@ app.use('/api/homebrew', requireDb, homebrewRoutes);
 
 app.get('/api/health', (req, res) => {
   const dbState = mongoose.connection.readyState; // 0=disconnected, 1=connected, 2=connecting, 3=disconnecting
-  res.json({ status: dbState === 1 ? 'ok' : 'no-db', db: ['disconnected', 'connected', 'connecting', 'disconnecting'][dbState] || 'unknown' });
+  res.json({
+    status: dbState === 1 ? 'ok' : 'no-db',
+    db: ['disconnected', 'connected', 'connecting', 'disconnecting'][dbState] || 'unknown',
+    version: APP_VERSION,
+    configured: !!process.env.MONGODB_URI,       // is a connection string saved on this computer?
+    error: dbState === 1 ? '' : dbProblem.error,  // why the last connection attempt failed
+  });
 });
 
 // Mark repo as safe for git (fixes "dubious ownership" on some systems). Only add the entry when it
@@ -278,10 +295,12 @@ app.post('/api/config/database', async (req, res) => {
       await mongoose.disconnect();
     }
     await connectDatabase(mongoUri);
+    dbProblem.error = '';
     console.log('Reconnected to MongoDB Atlas with new URI');
     res.json({ status: 'ok', message: 'Database connection updated and connected' });
   } catch (err) {
     console.error('Failed to update database config:', err.message);
+    dbProblem.error = friendlyError(err);
     res.status(500).json({ error: `Connection failed: ${friendlyError(err)}` });
   }
 });
@@ -321,7 +340,8 @@ if (process.env.MONGODB_URI) {
       startServer();
     })
     .catch((err) => {
-      console.error('MongoDB connection error:', friendlyError(err));
+      dbProblem.error = friendlyError(err);
+      console.error('MongoDB connection error:', dbProblem.error);
       console.log('Starting server without database — configure via Settings page');
       startServer();
     });

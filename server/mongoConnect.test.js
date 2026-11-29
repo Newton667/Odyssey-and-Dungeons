@@ -109,10 +109,30 @@ test('connectWithFallback: a plain mongodb:// string has no lookup to work aroun
   assert.deepEqual(await connectWithFallback('mongodb://localhost:27017/x', w.connect, w.deps), { result: 'connected', via: 'direct' });
 });
 
-test('friendlyError: says what a lookup failure is and what to try; other errors pass through', () => {
+test('friendlyError: says what a lookup failure is and what to try', () => {
   const m = friendlyError(srvErr());
   assert.match(m, /look up the database's address/i);
   assert.match(m, /1\.1\.1\.1/);
   assert.match(m, /querySrv ECONNREFUSED/);
-  assert.equal(friendlyError(new Error('bad auth : authentication failed')), 'bad auth : authentication failed');
+});
+
+test('friendlyError: a blocked internet address names the Atlas setting the DM must change', () => {
+  const atlas = new Error("Could not connect to any servers in your MongoDB Atlas cluster. One common reason is that you're trying to access the database from an IP that isn't whitelisted. Make sure your current IP address is on your Atlas cluster's IP whitelist");
+  const m = friendlyError(atlas);
+  assert.match(m, /Network Access/);
+  assert.match(m, /Allow Access from Anywhere/);
+  assert.match(m, /DM/);
+});
+
+test('friendlyError: wrong user or password says to copy the string again', () => {
+  for (const msg of ['bad auth : authentication failed', 'Authentication failed.']) {
+    const m = friendlyError(new Error(msg));
+    assert.match(m, /username or password/i);
+    assert.match(m, new RegExp(msg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+});
+
+test('friendlyError: anything else passes through unchanged', () => {
+  assert.equal(friendlyError(new Error('Invalid scheme, expected connection string to start with "mongodb://"')), 'Invalid scheme, expected connection string to start with "mongodb://"');
+  assert.equal(friendlyError(undefined), 'unknown error');
 });

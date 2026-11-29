@@ -31,7 +31,7 @@ Express entry point.
 
 **Special Endpoints:**
 - `POST /api/upload` — Multipart image upload (multer, field name `image`, 5MB limit, jpg/jpeg/png/gif/webp only). Returns `{ url: '/uploads/...' }`. Used by `CharacterEdit.jsx` for character portraits.
-- `GET /api/health` — Returns `{ status: 'ok'|'no-db', db: 'connected'|'disconnected'|... }` for connection testing
+- `GET /api/health` — Returns `{ status: 'ok'|'no-db', db: 'connected'|'disconnected'|..., version, configured, error }` for Settings → Test Connection. `version` is read from `client/src/version.js` when the server starts (so a running server that predates an update reports the old one); `configured` = a `MONGODB_URI` is set; `error` = `friendlyError` of the last failed connection (startup or a Save), `''` once connected
 - `GET /api/check-update` — Runs `git fetch origin main`; `updateAvailable` is true only when HEAD is **strictly behind** `origin/main` (ancestor and `rev-list --count HEAD..origin/main` > 0). Ahead/diverged → `updateAvailable: false` plus a `note`.
 - `POST /api/pull-update` — Fetches, returns 409 unless strictly behind (never discards local commits), then `git reset --hard origin/main` and runs `node scripts/ensure-deps.js` asynchronously (10-minute timeout). A failed install returns 500 `{ ok: false, error, output }`.
 - `POST /api/config/upload-data` — Bulk upload local JSON to MongoDB (body: `{ type: 'spells'|'equipment'|'both' }`); reads from `client/src/data/*.json` files
@@ -50,7 +50,7 @@ Works around `querySrv ECONNREFUSED _mongodb._tcp.<cluster>` — a computer that
 - `isSrvLookupFailure(err)` — `err.syscall` is `querySrv`/`queryTxt`, or the message says so
 - `buildStandardUri(srvUri, hosts, txt)` — credentials and database copied verbatim, `tls=true` unless the string sets `tls`/`ssl`, the string's own options win over the TXT record's
 - `parseDohAnswers(json, type)` — SRV (33) → `[{ name, port }]`, TXT (16) → option strings
-- `friendlyError(err)` — what the Settings page shows: a lookup failure is explained (with what to try), anything else passes through
+- `friendlyError(err)` — what the Settings page shows. Explained, with the original text in brackets: an address-lookup failure (what to try), Atlas refusing the computer's IP (the DM must use Network Access → Allow Access from Anywhere), and a wrong username/password. Anything else passes through
 
 ---
 

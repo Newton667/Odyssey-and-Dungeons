@@ -1,3 +1,4 @@
+import { VERSION } from '../version';
 import { useState, useEffect } from 'react';
 import { useTheme, PRESETS, DICE_PRESETS } from '../context/ThemeContext';
 
@@ -308,8 +309,25 @@ export default function Settings() {
         throw new Error(`Server responded with ${r.status}`);
       })
       .then(data => {
-        if (data.db === 'connected') setDbStatus('success');
-        else { setDbStatus('error'); setDbError('Server running but database not connected'); }
+        if (data.db === 'connected') { setDbStatus('success'); return; }
+        setDbStatus('error');
+        // The page and the server update separately: "Check Updates" replaces the files, but the
+        // server that is already running keeps the old code until the app is restarted.
+        if (data.version !== VERSION) {
+          setDbError(`The app was updated, but its server is still the old version (${data.version || 'older than v1.11.3'}). Close every OND window and start the app again, then click Save Settings.`);
+          return;
+        }
+        // Say WHY, so a player can fix it or send the DM something useful. `configured` and
+        // `error` come from servers since v1.11.3; an older server falls through to the last line.
+        if (data.configured === false) {
+          setDbError('No database is set up on this computer yet. Paste the connection string above and click Save Settings (Test Connection only checks, it does not connect).');
+        } else if (data.error) {
+          setDbError(`Not connected. ${data.error}`);
+        } else if (data.db === 'connecting') {
+          setDbError('Still connecting. Wait a few seconds and test again.');
+        } else {
+          setDbError('Server running but database not connected. Paste the connection string above and click Save Settings to see the reason.');
+        }
       })
       .catch(err => { setDbStatus('error'); setDbError(err.message || 'Cannot reach server'); });
   }
