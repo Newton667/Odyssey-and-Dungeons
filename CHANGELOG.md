@@ -28,6 +28,11 @@ All notable changes to OND (Odyssey & Dragons) will be documented in this file.
 
 ## vX.X.X — Unreleased
 
+## v1.11.2 — 2026-11-29
+
+### Fixed
+- **"Connection failed: querySrv ECONNREFUSED …" when adding the shared database.** On some computers and home networks the app could not look up the database's address, even with a correct connection string and working internet. The app now works around it by itself: it retries the lookup through public DNS servers, and if that is blocked too, looks the address up over HTTPS. If nothing works, the message now says what the problem is and what to try, instead of the raw error.
+
 ## v1.11.1 — 2026-11-29
 
 ### Fixed

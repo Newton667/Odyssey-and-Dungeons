@@ -42,6 +42,15 @@ Express entry point.
 - Reads `MONGODB_URI` from `.env` file
 - Connection is optional — server starts without it
 - If connection fails, API routes that need MongoDB return errors but server stays up
+- Every connection — startup, the Settings test connection, and the reconnect after saving — goes through `connectWithFallback` (`mongoConnect.js`, below), so a computer that cannot do the SRV lookup still connects
+
+### mongoConnect.js
+Works around `querySrv ECONNREFUSED _mongodb._tcp.<cluster>` — a computer that cannot look up a `mongodb+srv://` string's servers. Tests: `node --test server/mongoConnect.test.js`.
+- `connectWithFallback(uri, connect, deps?)` → `{ result, via }`. Calls `connect(uri)`; **only** on an address-lookup failure of an SRV string it (2) points Node's DNS queries at public servers (`dns.setServers(PUBLIC_DNS)` — left in place on success, restored on failure) and tries again, then (3) looks the SRV and TXT records up over HTTPS (`resolveOverHttps`: Cloudflare, then Google) and calls `connect` with the equivalent plain `mongodb://host1,host2,host3/db?…` string. `via` is `'direct'`, `'public-dns'` or `'https-lookup'`. Any other error (wrong password, IP not allowed) is thrown at once, untouched. `connect` may be called up to three times and must close what it opened when it throws.
+- `isSrvLookupFailure(err)` — `err.syscall` is `querySrv`/`queryTxt`, or the message says so
+- `buildStandardUri(srvUri, hosts, txt)` — credentials and database copied verbatim, `tls=true` unless the string sets `tls`/`ssl`, the string's own options win over the TXT record's
+- `parseDohAnswers(json, type)` — SRV (33) → `[{ name, port }]`, TXT (16) → option strings
+- `friendlyError(err)` — what the Settings page shows: a lookup failure is explained (with what to try), anything else passes through
 
 ---
 

@@ -17,6 +17,19 @@ const spellRoutes = require('./routes/spells');
 const equipmentRoutes = require('./routes/equipment');
 const homebrewRoutes = require('./routes/homebrew');
 const homebrewInboxRoutes = require('./routes/homebrewInbox');
+const { connectWithFallback, friendlyError } = require('./mongoConnect');
+
+// Connect the app's main database connection. A `mongodb+srv://` string needs a special DNS
+// lookup that many home networks refuse ("querySrv ECONNREFUSED …"); mongoConnect.js works
+// around that. A failed attempt is fully closed before the next one.
+const connectDatabase = (uri) => connectWithFallback(uri, async (u) => {
+  try {
+    await mongoose.connect(u, { serverSelectionTimeoutMS: 12000 });
+  } catch (err) {
+    await mongoose.disconnect().catch(() => {});
+    throw err;
+  }
+});
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -229,15 +242,15 @@ app.post('/api/config/database', async (req, res) => {
       return res.status(400).json({ error: 'Invalid MongoDB URI' });
     }
 
-    let test;
+    // Same address-lookup fallbacks as the real connection, or a string that would work is refused here.
     try {
-      test = mongoose.createConnection(mongoUri, { serverSelectionTimeoutMS: 8000 });
-      await test.asPromise();
+      await connectWithFallback(mongoUri, async (u) => {
+        const test = mongoose.createConnection(u, { serverSelectionTimeoutMS: 8000 });
+        try { await test.asPromise(); } finally { await test.close().catch(() => {}); }
+      });
     } catch (err) {
       console.error('New MongoDB URI failed to connect:', err.message);
-      return res.status(400).json({ error: `Connection failed: ${err.message}` });
-    } finally {
-      if (test) await test.close().catch(() => {});
+      return res.status(400).json({ error: `Connection failed: ${friendlyError(err)}` });
     }
 
     // Write to .env file
@@ -264,12 +277,12 @@ app.post('/api/config/database', async (req, res) => {
     if (mongoose.connection.readyState !== 0) {
       await mongoose.disconnect();
     }
-    await mongoose.connect(mongoUri);
+    await connectDatabase(mongoUri);
     console.log('Reconnected to MongoDB Atlas with new URI');
     res.json({ status: 'ok', message: 'Database connection updated and connected' });
   } catch (err) {
     console.error('Failed to update database config:', err.message);
-    res.status(500).json({ error: `Connection failed: ${err.message}` });
+    res.status(500).json({ error: `Connection failed: ${friendlyError(err)}` });
   }
 });
 
@@ -302,14 +315,13 @@ const startServer = () => {
 };
 
 if (process.env.MONGODB_URI) {
-  mongoose
-    .connect(process.env.MONGODB_URI)
-    .then(() => {
-      console.log('Connected to MongoDB Atlas');
+  connectDatabase(process.env.MONGODB_URI)
+    .then(({ via }) => {
+      console.log(via === 'direct' ? 'Connected to MongoDB Atlas' : `Connected to MongoDB Atlas (address found via ${via})`);
       startServer();
     })
     .catch((err) => {
-      console.error('MongoDB connection error:', err.message);
+      console.error('MongoDB connection error:', friendlyError(err));
       console.log('Starting server without database — configure via Settings page');
       startServer();
     });
