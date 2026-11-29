@@ -319,10 +319,14 @@ export default function Settings() {
         }
         // Say WHY, so a player can fix it or send the DM something useful. `configured` and
         // `error` come from servers since v1.11.3; an older server falls through to the last line.
-        if (data.configured === false) {
+        // A reason beats "nothing set up": after a failed Save nothing was stored, but the player
+        // needs to know why it failed, not to be told to Save again.
+        if (data.error) {
+          setDbError(data.configured === false
+            ? `The connection string could not connect, so it was not saved. ${data.error}`
+            : `Not connected. ${data.error}`);
+        } else if (data.configured === false) {
           setDbError('No database is set up on this computer yet. Paste the connection string above and click Save Settings (Test Connection only checks, it does not connect).');
-        } else if (data.error) {
-          setDbError(`Not connected. ${data.error}`);
         } else if (data.db === 'connecting') {
           setDbError('Still connecting. Wait a few seconds and test again.');
         } else {

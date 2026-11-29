@@ -182,6 +182,6 @@ When the character has a `campaignId`: `useCampaignShare` keeps the shared copy 
 App settings with 3 tabs:
 - **UI Themes** — 17 presets + custom color overrides for all CSS variables
 - **Dice Themes** — Customize 3D dice appearance
-- **Database** — MongoDB URI configuration, connection test, data upload buttons. **Save Settings** connects (and shows the server's error if it cannot); **Test Connection** only asks `GET /api/health` and explains a failure from its fields: the server's `version` differs from the page's `VERSION` (updated but not restarted — checked first) → restart; `configured: false` → nothing saved yet; `error` → that reason; `db: 'connecting'` → wait
+- **Database** — MongoDB URI configuration, connection test, data upload buttons. **Save Settings** connects (and shows the server's error if it cannot); **Test Connection** only asks `GET /api/health` and explains a failure from its fields: the server's `version` differs from the page's `VERSION` (updated but not restarted — checked first) → restart; `error` → that reason (checked before `configured`, so a failed Save is explained rather than reported as "nothing set up"); `configured: false` → nothing saved yet; `db: 'connecting'` → wait
 - Setup guide for MongoDB Atlas
 - Server .env file management

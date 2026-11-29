@@ -28,6 +28,11 @@ All notable changes to OND (Odyssey & Dragons) will be documented in this file.
 
 ## vX.X.X — Unreleased
 
+## v1.11.4 — 2026-11-29
+
+### Fixed
+- **After a failed Save Settings, Test Connection said "No database is set up on this computer yet"** instead of repeating why the save failed. It now gives the reason.
+
 ## v1.11.3 — 2026-11-29
 
 ### Fixed

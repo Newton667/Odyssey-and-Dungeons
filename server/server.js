@@ -267,6 +267,9 @@ app.post('/api/config/database', async (req, res) => {
       });
     } catch (err) {
       console.error('New MongoDB URI failed to connect:', err.message);
+      // Remembered for Test Connection: after a failed Save it must repeat THIS reason, not
+      // "nothing set up yet" (nothing was saved, but the player did try).
+      dbProblem.error = friendlyError(err);
       return res.status(400).json({ error: `Connection failed: ${friendlyError(err)}` });
     }
 
