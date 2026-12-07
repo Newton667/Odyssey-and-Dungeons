@@ -104,12 +104,20 @@ The campaign's initiative tracker (Initiative tab of `CampaignView`).
 - "DM" is only what the UI offers (`players[].role === 'dm'` for this `ond-player-name`); there is no authentication behind it.
 - `CombatantRow` and `AddCreatureForm` are module-level components.
 
-## CampaignTurnBar.jsx (~105 lines)
+## CampaignServerPanel.jsx (~250 lines)
+The Campaigns page's campaign-server controls. Three named exports, **all at module scope** (critical bug #1). Server error sentences are shown verbatim.
+
+- **`HostPanel`** — props `host` (GET `/api/campaign-host` data: `{ running, port, hasPassword, autoStart, error, addresses, platform, version }`), `onChange` (after Start/Stop), `connected` (hides the "join it yourself" hint). Port via **`NumInput`** (1024–65535, default from status, else 3005); password `type="password"` with a Show toggle, placeholder "Leave blank to keep the saved password" when one is saved; "Start automatically when OND starts" checkbox; **Start Campaign Server** / **Stop**; the status line (running on port N / stopped / the `port-in-use` / `port-denied` text verbatim); the LAN addresses with interface names (`enp7s0`, `tailscale0` …); **Show public IP** — calls `campaignHostApi.publicIp()` only on click and shows `<ip>:<port>` in a select-on-focus read-only input (a clipboard write is not guaranteed on http); the `forwardingSteps` list (router, firewall per platform, hairpin, CGNAT/Tailscale); "Use a password you do not use anywhere else — it travels unencrypted."
+- **`JoinPanel`** — props `savedUrl`, `rejected` (prefills the address), `onConnected`. Address (placeholder `1.2.3.4:3005`) + password; **Test** = `campaignConnectionApi.check` (dry run — nothing saved), **Connect** = `connect` (saves only after the test passes).
+- **`ConnectionBar`** — props `url`, `host`, `onChange`. "Hosting on port N" + Stop only while this computer's connection is its own server (`url === http://127.0.0.1:<host.port>`); otherwise "Connected to <url>" + Disconnect, plus "Your own campaign server is also running on port N" + Stop it when the host runs one but uses a friend's.
+
+## CampaignTurnBar.jsx (~115 lines)
 The turn order as a slim bar at the top of your own character sheet. Renders nothing unless the character's campaign has an encounter running.
 
-**Props:** `campaignId`, `kick` (change it to refresh now — the sheet bumps it after an Initiative roll), `onRoll` (roll Initiative on the sheet), `diceRolling`.
+**Props:** `campaignId`, `campaignServerId` (the campaign server the link was made on — `char.campaignServerId`, absent on old links), `kick` (change it to refresh now — the sheet bumps it after an Initiative roll), `onRoll` (roll Initiative on the sheet), `diceRolling`.
 
-- Polls `GET /api/campaigns/:id/encounter`: every 2.5 s during an encounter, 8 s otherwise, 30 s after a failure (no database / campaign gone), never while the browser tab is hidden.
+- Polls `GET /api/campaigns/:id/encounter`: every 2.5 s during an encounter, 8 s otherwise, 30 s after a failure (no campaign server, or the campaign is gone), never while the browser tab is hidden.
+- **Stale link:** when the answer is a 404 `campaign-not-found` from the campaign server that owns the link (`shouldClearCampaignLink({ campaignServerId }, r)` — needs the upstream `X-OND-Server-Id`), it calls `dropStaleCampaignLink(campaignId)` and stops polling; the sheet re-renders without `campaignId` and unmounts the bar. Network errors, 401, 429 and 5xx never clear anything.
 - A poll that was in flight when End Turn was pressed is dropped (`changeSeq`), so the button does not flicker back.
 - Chips in turn order (current = gold, yours = outlined); **Roll Initiative** until you have a number; **Your turn — End Turn** on your turn; a link to the tracker (`?tab=initiative`).
 

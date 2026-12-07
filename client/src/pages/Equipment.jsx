@@ -90,43 +90,22 @@ export default function Equipment() {
   const [filter, setFilter] = useState({ category: '', search: '', rarity: '' });
   const [expanded, setExpanded] = useState(null);
   const [rollResults, setRollResults] = useState({});
-  const [useLocal, setUseLocal] = useState(() => localStorage.getItem('ond-data-source') !== 'db');
   const [showHomebrew, setShowHomebrew] = useState(false);
   const [homebrewItems, setHomebrewItems] = useState([]);
 
+  // The built-in equipment (client/src/data) plus this browser's homebrew.
   const load = useCallback(() => {
     setLoading(true);
-    if (useLocal) {
-      const data = queryLocalEquipment({ category: filter.category, search: filter.search, rarity: filter.rarity });
-      setItems(data);
-      setLoading(false);
-    } else {
-      const params = new URLSearchParams();
-      if (filter.category) params.set('category', filter.category);
-      if (filter.search) params.set('search', filter.search);
-      if (filter.rarity) params.set('rarity', filter.rarity);
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      fetch(`/api/equipment?${params}`, { signal: controller.signal })
-        .then(r => { clearTimeout(timeout); if (!r.ok) throw new Error('Server error'); return r.json(); })
-        .then(data => { if (data.length === 0 && !filter.search && !filter.category && !filter.rarity) throw new Error('Empty'); setItems(data); setLoading(false); })
-        .catch(() => {
-          clearTimeout(timeout);
-          const fallback = queryLocalEquipment({ category: filter.category, search: filter.search, rarity: filter.rarity });
-          setItems(fallback);
-          setLoading(false);
-          setUseLocal(true);
-          localStorage.setItem('ond-data-source', 'local');
-          alert('Database not connected. Switched to Local mode.\n\nTo use Database mode, add a MongoDB connection string in Settings.');
-        });
-    }
+    const data = queryLocalEquipment({ category: filter.category, search: filter.search, rarity: filter.rarity });
+    setItems(data);
+    setLoading(false);
     // Load homebrew equipment (normalised on read by utils/homebrew.js)
     let hb = readHomebrew({ notType: 'spell' });
     if (filter.search) hb = hb.filter(i => i.name?.toLowerCase().includes(filter.search.toLowerCase()));
     if (filter.category) hb = hb.filter(i => matchesEquipCategory(i, filter.category));
     if (filter.rarity) hb = hb.filter(i => i.rarity === filter.rarity);
     setHomebrewItems(hb);
-  }, [filter, useLocal]);
+  }, [filter]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -329,7 +308,7 @@ export default function Equipment() {
       {/* Empty state */}
       {!loading && items.length === 0 && (
         <div style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '40px' }}>
-          No equipment found. Seed the database to populate items.
+          No equipment matches these filters.
         </div>
       )}
 

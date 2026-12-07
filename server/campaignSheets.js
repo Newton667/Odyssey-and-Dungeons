@@ -1,13 +1,13 @@
 // Shared character sheets: a player's character, copied into the campaign so the rest of the party
-// can open it. Pure validation over plain data (no mongoose, no express):
+// can open it. Pure validation over plain data (no express):
 //   node --test server/campaignSheets.test.js
 //
 // The copy is one-way. The player's own device stays the only place a character is edited; this
 // is a read-only snapshot that their app refreshes.
 //
-// The sheet is stored as JSON TEXT, not as a nested document: characters carry maps keyed by item
-// and feature names ("Arrows, +1", "Mr. Fluff's Wand"), and MongoDB/Mongoose treat `.` and `$` in
-// field names specially.
+// The sheet is stored as JSON TEXT, not as a nested object: characters carry maps keyed by item
+// and feature names ("Arrows, +1", "Mr. Fluff's Wand", "$x"), and as text every key survives
+// untouched and the size check is one string length.
 
 const MAX_SHEET_CHARS = 1500000;   // ~1.5 MB of JSON; a full character is ~20-60 KB
 const MAX_HOMEBREW = 200;
@@ -41,10 +41,14 @@ function cleanSummary(s) {
   };
 }
 
-/** '' unless the value is an embedded raster image, a web link, or an /uploads/ path. */
+/**
+ * '' unless the value is an embedded raster image or a web link. An /uploads/ path is a file on
+ * the uploader's own machine: their own proxy (campaignProxy.js) inlines it before sending, so the
+ * campaign server never keeps such a path. UPLOAD_PATH_RE stays exported for that proxy.
+ */
 function cleanAvatarUrl(v) {
   if (typeof v !== 'string' || v.length > MAX_AVATAR_CHARS) return '';
-  if (DATA_IMAGE_RE.test(v) || UPLOAD_PATH_RE.test(v)) return v;
+  if (DATA_IMAGE_RE.test(v)) return v;
   return v.length <= 2000 && WEB_URL_RE.test(v) ? v : '';
 }
 

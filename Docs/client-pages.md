@@ -100,10 +100,11 @@ Edit form for existing characters with tabbed sections. Sections are **keyed by 
 - ImageCropper for portrait editing
 - **Data flow:** local-first — load reads `localStorage` (`ond-char-{id}`) and only falls back to `/api/characters/:id` when there is no local copy. Save **re-reads the local copy at save time** (so sheet changes made in another tab since the editor opened survive), writes `{...latest, ...form, updatedAt}`, and then PUTs that merged object for non-local ids. If the local write fails (storage quota) the save stops and shows an error instead of "Saved!". A real multiclass `classes` array is loaded into the form; class edits update `classes[0]`, and the Subclass section updates the matching class entry (`withClassSubclass`). The standard-array tab is seeded from the scores and point buy writes only the clicked score. Portraits are stored as a data URL (like the creator), not via `/api/upload`. See `known-patterns-and-gotchas.md` → "localStorage is authoritative"
 
-## Spells.jsx (~585 lines)
+## Spells.jsx (~600 lines)
 Spell browser/reference page.
 - Filters: level, school, class, search text
-- Uses local JSON data from `client/src/data/spells.json`
+- Uses local JSON data from `client/src/data/spells.json` only (the Database data source was removed in v1.12.0)
+- **New Spell** saves a homebrew spell on this browser (`validateHomebrew` + `writeHomebrew`, `'cantrip'` scaling mapped to `''`)
 - Shows homebrew spells, read through `readHomebrew({ type: 'spell' })` (`utils/homebrew.js`), which normalises old records on the way out
 - Cantrip damage scales with the level box (5/11/17) via the shared `cantripDamage` helper — the page's local `scaledDice` is gone
 - Expandable spell cards with full details
@@ -111,10 +112,10 @@ Spell browser/reference page.
 - Rarity coloring for magical spells
 - Blue AOE badge showing shape and size (e.g., "AOE: 20ft Sphere")
 
-## Equipment.jsx (~644 lines)
+## Equipment.jsx (~625 lines)
 Equipment browser/reference page.
 - Filters: category (weapons/armor/gear/tools), rarity, search
-- Uses local JSON data from `client/src/data/equipment.json`
+- Uses local JSON data from `client/src/data/equipment.json` only (the Database data source was removed in v1.12.0); empty result → "No equipment matches these filters."
 - Shows homebrew items, read through `readHomebrew({ notType: 'spell' })` (`utils/homebrew.js`)
 - The category filter uses `matchesEquipCategory`, so homebrew Item/Gear and Ammo appear under "Adventuring Gear" / "Tool" / "Pack" (they store `category: 'item'` / `'ammo'`)
 - Homebrew rows render attunement (`(A)` badge and "(requires attunement)" when expanded), "Strength Required: N", and damage coloured by `DMG_COLORS` — which now covers all 13 damage types, not just the three physical ones
@@ -147,16 +148,22 @@ Properties are the ten real PHB entries (Ammunition, Finesse, Heavy, Light, Load
 
 **Ammo fields:** Ammo type, stack size, bonus, magical, extra damage formula. Stack size now sets the starting count on the sheet (via `defaultAmmoCount`, unless the item name carries its own `(N)`), and the extra damage dice are added to the weapon's damage roll.
 
-## Campaigns.jsx (~156 lines)
-Campaign list page.
-- Create new campaigns with name and description
-- Shows existing campaigns as cards
-- Links to CampaignView for details
+## Campaigns.jsx (~270 lines)
+Campaign list page, plus hosting / joining a campaign server.
+- **On mount** loads `campaignConnectionApi.get()` + `campaignHostApi.status()` and switches on `campaignsPageView` (`utils/campaignServer.js`):
+  - `'restart'` — `serverVersionMismatch`: the running server is another version than the page (404, 200 `index.html` from an old server, or a different `version`) → "close OND and start it again";
+  - `'own-server-down'` / `'not-local'` (opened from another computer: the endpoints are this-computer-only) → one sentence each;
+  - `'panels'` — not connected, **or connected but `rejected`** (the host changed the password) → `HostPanel` + `JoinPanel` (`components/CampaignServerPanel.jsx`) and **not** the list; when rejected, a "The host changed the password…" line and the address prefilled in Join. **Join's Test is a dry run** (`campaignConnectionApi.check`: nothing saved, the current connection untouched); Connect saves only after the same test passes;
+  - `'list'` — `ConnectionBar` ("Hosting on port N" + Stop, or "Connected to <url>" + Disconnect) and today's list. When the host's own connection points at its stopped server, `HostPanel` replaces the bar so it can be started again (blank password = the saved one) or given a new password.
+- Create / join a campaign and the list all go through `campaignRequest` (no direct `fetch`), so `code` and the server's sentence flow through. A list failure that is a connection problem shows `r.error` + **Change server** (back to the panels) + Retry.
+- Shows existing campaigns as cards; links to CampaignView for details
 
 ## CampaignView.jsx (~520 lines)
 Single campaign page. Tabs: **Players, Initiative, Rolls, Sessions, Notes** — the open tab is in the URL (`?tab=initiative`), so the sheet's turn bar can link straight to the tracker.
 
 - **One refresh for everything live:** `GET /api/campaigns/:id/live` every 3 s (skipped while the browser tab is hidden) returns players, new rolls (`?after=<newest roll id it has>`), shared-sheet summaries and the encounter. A response that was in flight while this page changed something is dropped (`changeSeq`) — see the gotchas file, "Campaign sharing".
+- **Connection banner:** two or more polls in a row that fail with a connection problem (`nextFailureCount` + `isConnectionProblem`) show `connectionBanner(r)` above the tabs — e.g. "Lost the connection to the campaign server — the host stopped it or went offline. Retrying…", "The host changed the campaign server password. Reconnect on the Campaigns page.", or, on the host's own machine, "Your campaign server is stopped. Start it on the Campaigns page."; the first good poll clears it. A load that fails with a connection problem shows the same sentence + the server's exact text + a Campaigns link, and retries every 3 s.
+- **Server id:** `serverIdRef` remembers the `X-OND-Server-Id` of the last good answer and passes it to `setLocalCampaignLink` (`campaignServerId` on the character) on link and relink; the keep-current effect relinks when the mark is missing **or** was made on another server.
 - **Players tab** — a `PlayerCard` per member, filled from the *shared sheet summary* (portrait, level, class, HP + temp HP, AC, initiative modifier, passive Perception, conditions, "Updated 3 min ago"). **View Sheet** opens `SharedSheet`; on your own card it is **Open My Sheet** (your real character). Your own card also has Link / Change Character, Stop Sharing and (non-DM) Leave Campaign with an inline confirm.
 - **Link = share.** Picking a character uploads its copy (`shareCharacter(…, { link: true })` — the only place that links) and writes `campaignId` onto the local character (`setLocalCampaignLink`). The picker offers this browser's characters first; a server-backup copy only for a character this browser has never opened.
 - **Keeps your copy current:** while the page is open, an effect re-uploads your linked character when the local one is newer than the shared one (`needsReshare`) or nothing is shared yet — which is also what brings a character linked before sheet sharing existed up to date — and makes sure the local character carries `campaignId`.
@@ -167,7 +174,7 @@ Single campaign page. Tabs: **Players, Initiative, Rolls, Sessions, Notes** — 
 
 ## SharedSheet.jsx (~90 lines)
 Route `/campaigns/:id/sheet/:sheetId` — another player's character, read-only.
-- Fetches the shared copy (`GET /api/campaigns/:id/sheets/:sheetId`), re-checks every 5 s with `?ifNewer=` (the server answers `{ unchanged: true }`), and renders `<CharacterSheet shared={…} />`.
+- Fetches the shared copy (`GET /api/campaigns/:id/sheets/:sheetId`; a failure before the first copy shows the server's own sentence, `r.error`), re-checks every 5 s with `?ifNewer=` (the server answers `{ unchanged: true }`), and renders `<CharacterSheet shared={…} />`.
 - Sets the owner's bundled homebrew as an in-memory overlay (`setSharedHomebrew`) **before** the sheet renders and clears it on unmount.
 - Gives the sheet the character under the id `shared-<sheetId>`, with the portrait pointed at the campaign's avatar endpoint and no `campaignId`.
 - Remounts the sheet (React `key`) when the inventory changes, because the sheet looks item details up once per mount.
@@ -178,10 +185,8 @@ Route `/campaigns/:id/sheet/:sheetId` — another player's character, read-only.
 ### CharacterSheet campaign hooks (your own sheet)
 When the character has a `campaignId`: `useCampaignShare` keeps the shared copy fresh; `logRoll` posts each roll to the campaign's roll log and sends an **Initiative** roll (normal, advantage or disadvantage) to the tracker — which takes it while everyone is still rolling, and ignores it once turns are under way if you already have a number (reroll from the tracker instead); `CampaignTurnBar` shows the turn order above the header.
 
-## Settings.jsx (~1084 lines)
-App settings with 3 tabs:
+## Settings.jsx (~755 lines)
+App settings with 2 tabs:
 - **UI Themes** — 17 presets + custom color overrides for all CSS variables
 - **Dice Themes** — Customize 3D dice appearance
-- **Database** — MongoDB URI configuration, connection test, data upload buttons. **Save Settings** connects (and shows the server's error if it cannot); **Test Connection** only asks `GET /api/health` and explains a failure from its fields: the server's `version` differs from the page's `VERSION` (updated but not restarted — checked first) → restart; `error` → that reason (checked before `configured`, so a failed Save is explained rather than reported as "nothing set up"); `configured: false` → nothing saved yet; `db: 'connecting'` → wait
-- Setup guide for MongoDB Atlas
-- Server .env file management
+- (The Database tab — MongoDB connection string, Test Connection, Upload Data — was removed in v1.12.0; the campaign server is set up on the Campaigns page.)

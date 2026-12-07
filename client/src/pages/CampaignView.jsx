@@ -1,14 +1,15 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, Link, useSearchParams, useNavigate } from 'react-router-dom';
 import InitiativeTracker from '../components/InitiativeTracker';
-import { campaignRequest, shareCharacter, getPlayerName } from '../utils/campaignApi';
+import { campaignRequest, campaignConnectionApi, campaignHostApi, shareCharacter, getPlayerName } from '../utils/campaignApi';
+import { connectionBanner, isConnectionProblem, nextFailureCount } from '../utils/campaignServer';
 import { findPlayer, initiativeModifier, needsReshare, setLocalCampaignLink, sharedAvatarSrc, timeAgo } from '../utils/campaign';
 import { hpColor } from '../utils/dndHelpers';
 
 const TABS = ['players', 'initiative', 'rolls', 'sessions', 'notes'];
 const POLL = 3000; // ms between refreshes of players, rolls, shared sheets and the turn order
 
-// A campaign document — not an error body such as { error: 'Database not connected' }.
+// A campaign document — not an error body such as { error: 'Not connected to a campaign server.' }.
 const isCampaign = (d) => !!d && typeof d === 'object' && !Array.isArray(d)
   && typeof d._id === 'string' && (d.players === undefined || Array.isArray(d.players));
 
@@ -34,6 +35,15 @@ export default function CampaignView() {
   const [playerName] = useState(() => getPlayerName());
   const [loadError, setLoadError] = useState('');
   const [loadStatus, setLoadStatus] = useState(0);
+  const [loadProblem, setLoadProblem] = useState(false); // the load failed because of the connection
+  const [loadDetail, setLoadDetail] = useState('');       // the server's exact sentence for it
+  // Shown above the tabs after 2+ polls in a row failed because of the connection; the first
+  // good poll clears it.
+  const [banner, setBanner] = useState('');
+  const failures = useRef(0);
+  // This computer hosts the campaign server it is connected to (its own connection is
+  // http://127.0.0.1:<port>): the banner then says "your campaign server is stopped".
+  const hosting = useRef(false);
   const [actionError, setActionError] = useState('');
   const [now, setNow] = useState(() => Date.now());
   // The newest roll this page has, by id. The server sends what comes after it in the log (by
@@ -46,6 +56,9 @@ export default function CampaignView() {
   const changeSeq = useRef(0);
   const sharing = useRef(false);
   const shareFailedAt = useRef(0);
+  // The campaign server's id (X-OND-Server-Id) from the last good answer. Stored on the character
+  // with its link (campaignServerId), so a "campaign not found" from another host never clears it.
+  const serverIdRef = useRef('');
 
   const tab = TABS.includes(searchParams.get('tab')) ? searchParams.get('tab') : 'players';
   const setTab = (t) => setSearchParams(t === 'players' ? {} : { tab: t }, { replace: true });
@@ -62,7 +75,11 @@ export default function CampaignView() {
     const seq = changeSeq.current;
     const after = lastRollId.current;
     const r = await campaignRequest('GET', `${id}/live${after ? `?after=${encodeURIComponent(after)}` : ''}`);
+    failures.current = nextFailureCount(failures.current, r);
+    if (r.ok) setBanner('');
+    else if (failures.current >= 2 && isConnectionProblem(r)) setBanner(connectionBanner(r, { hosting: hosting.current }));
     if (!r.ok || !r.data || typeof r.data !== 'object') return;
+    if (r.serverId) serverIdRef.current = r.serverId;
     const { players, rolls: newRolls, sheets: newSheets, encounter: enc } = r.data;
     if (Array.isArray(newRolls) && newRolls.length > 0) {
       setRolls(prev => {
@@ -82,32 +99,54 @@ export default function CampaignView() {
   }, [id]);
 
   // Load campaign. Every response is checked: an error body ({ error }) stored as the
-  // campaign rendered a blank page, and the poll then crashed the whole app.
+  // campaign rendered a blank page, and the poll then crashed the whole app. A connection problem
+  // (host stopped, offline, wrong password …) is retried every POLL until the campaign loads.
   useEffect(() => {
     let cancelled = false;
+    let timer = null;
     setLoading(true);
     setLoadError('');
+    setLoadDetail('');
     setLoadStatus(0);
     setSheets(null);
     setEncounter(null);
     lastRollId.current = '';
-    (async () => {
+    const attempt = async () => {
       const r = await campaignRequest('GET', id);
       if (cancelled) return;
       if (!r.ok || !isCampaign(r.data)) {
+        const problem = isConnectionProblem(r);
         setCampaign(null);
         setLoadStatus(r.status);
-        setLoadError(r.status === 404 ? 'Campaign not found.' : (r.status === 0 ? 'Could not reach the server.' : (r.data?.error || `Could not load the campaign (server responded with ${r.status}).`)));
+        setLoadProblem(problem);
+        setLoadDetail(problem ? r.error : '');
+        setLoadError(problem
+          ? connectionBanner(r, { hosting: hosting.current })
+          : (r.code === 'campaign-not-found' ? 'Campaign not found.' : (r.error || `Could not load the campaign (server responded with ${r.status}).`)));
+        if (problem) timer = setTimeout(attempt, POLL);
       } else {
         const log = Array.isArray(r.data.rollLog) ? r.data.rollLog : [];
+        if (r.serverId) serverIdRef.current = r.serverId;
+        setLoadProblem(false);
         setCampaign(r.data);
         setRolls(log);
         if (log.length > 0) lastRollId.current = log[log.length - 1]._id || '';
       }
       setLoading(false);
-    })();
-    return () => { cancelled = true; };
+    };
+    attempt();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [id]);
+
+  // Is this computer the host of the server it talks to? (Local requests; only for the banner text.)
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([campaignConnectionApi.get(), campaignHostApi.status()]).then(([c, h]) => {
+      if (cancelled || !c.ok || !h.ok) return;
+      hosting.current = !!c.data?.url && c.data.url === `http://127.0.0.1:${h.data?.port}`;
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   // Only refresh a campaign that actually loaded — a 404 page has nothing to refresh.
   const hasCampaign = !!campaign;
@@ -134,7 +173,10 @@ export default function CampaignView() {
     if (!myCharacterId || !Array.isArray(sheets)) return;
     const local = readLocalChar(myCharacterId);
     if (!local) return; // linked from another device — that one keeps it fresh
-    if (local.campaignId !== id) setLocalCampaignLink(localStorage, id, myCharacterId);
+    // Relink when the mark is missing, or was made on a different campaign server than this one.
+    if (local.campaignId !== id || (serverIdRef.current && local.campaignServerId !== serverIdRef.current)) {
+      setLocalCampaignLink(localStorage, id, myCharacterId, undefined, serverIdRef.current);
+    }
     const mine = sheets.find(s => s.playerName === playerName);
     if (!needsReshare(local, mine) || sharing.current || Date.now() - shareFailedAt.current < 30000) return;
     sharing.current = true;
@@ -150,6 +192,7 @@ export default function CampaignView() {
     const r = await request;
     changeSeq.current += 1;
     if (!r.ok) { setActionError(r.error); return false; }
+    if (r.serverId) serverIdRef.current = r.serverId;
     if (onOk) onOk(r.data);
     refresh();
     return true;
@@ -158,7 +201,7 @@ export default function CampaignView() {
   // Link = share: uploads the read-only copy and records the campaign on the character.
   const linkCharacter = (char) => act(
     shareCharacter(id, playerName, char, { link: true }),
-    () => setLocalCampaignLink(localStorage, id, char._id, char),
+    () => setLocalCampaignLink(localStorage, id, char._id, char, serverIdRef.current),
   );
   const unlinkCharacter = () => act(
     campaignRequest('POST', `${id}/unlink`, { playerName, characterId: myCharacterId }),
@@ -180,9 +223,10 @@ export default function CampaignView() {
   if (!campaign) return (
     <div className="page" style={{ textAlign: 'center', padding: '60px' }}>
       <div>{loadError || 'Campaign not found.'}</div>
-      {loadStatus === 503 && (
+      {loadDetail && <div style={{ fontSize: '13px', color: 'var(--text-dim)', marginTop: '8px' }}>{loadDetail}</div>}
+      {(loadProblem || [502, 503, 504].includes(loadStatus)) && (
         <div style={{ fontSize: '13px', color: 'var(--text-dim)', marginTop: '8px' }}>
-          Campaigns need a shared MongoDB database — add a connection string in Settings.
+          Check the campaign server connection on the <Link to="/campaigns" style={{ color: 'var(--gold)' }}>Campaigns</Link> page.
         </div>
       )}
       <Link to="/campaigns" style={{ display: 'inline-block', marginTop: '16px', fontSize: '13px', color: 'var(--text-dim)' }}>&larr; Back to Campaigns</Link>
@@ -228,6 +272,12 @@ export default function CampaignView() {
           ) : (
             <span style={{ color: 'var(--text-dim)' }}>You are not in this campaign yet. Go back to Campaigns and use <strong style={{ color: 'var(--text)' }}>Join Campaign</strong> with the code above.</span>
           )}
+        </div>
+      )}
+
+      {banner && (
+        <div role="status" className="card" style={{ padding: '10px 16px', marginBottom: '16px', fontSize: '13px', color: '#f0b060', borderColor: '#6a5020' }}>
+          {banner} <Link to="/campaigns" style={{ color: 'var(--gold)', marginLeft: '6px' }}>Campaigns</Link>
         </div>
       )}
 

@@ -4,13 +4,12 @@
 
 ## Never build a RegExp from text the user typed
 
-`queryLocalEquipment`/`queryLocalSpells` did `new RegExp(search, 'i')`, and the server's spell and
-equipment routes did the same. Typing `+` (the start of "+1 Longsword"), `(` or `?` threw
-"Invalid regular expression" **inside a load effect**, so the error boundary replaced the whole
-page; in database mode the 500 also made the client flip the user to Local mode. `.` matched every
-name. **Rule:** filter text is matched literally — `String(value).toLowerCase().includes(needle)` on
-the client, and an escaped pattern (`s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')`) wherever a Mongo
-query needs a regex. Regression tests in `localDataService.test.js`.
+`queryLocalEquipment`/`queryLocalSpells` did `new RegExp(search, 'i')`. Typing `+` (the start of
+"+1 Longsword"), `(` or `?` threw "Invalid regular expression" **inside a load effect**, so the error
+boundary replaced the whole page. `.` matched every name. **Rule:** filter text is matched literally —
+`String(value).toLowerCase().includes(needle)`, or an escaped pattern
+(`s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')`) wherever a regex is unavoidable. Regression tests in
+`localDataService.test.js`.
 
 ## A one-element `classes` array is not authoritative
 
@@ -200,6 +199,13 @@ the canonical key first and write both. The general rule: **when a stored value 
 the UI must write every key the resolver reads** — testing only the both-agree case will not
 catch this, so assert the disagreement case explicitly.
 
+## Two copies of one character must never overwrite each other with stale data
+
+Every open sheet tab and every open editor holds its own copy of the character in memory, and each write saves the **whole** document. The result was "levelling up resets the level" (fixed in v1.12.0). Three rules prevent it:
+- **Sheet (`useCharacterSync.js`).** The `storage` listener adopts a copy another tab wrote when its `updatedAt` is newer (`newerStoredCopy` in `utils/charSync.js`), using raw `setChar` with no write-back. Writes that only change the campaign link keep `updatedAt`, so for those only the link fields are taken. Anything that writes a character to localStorage **as an edit** must bump `updatedAt`.
+- **Editor save (`CharacterEdit.jsx`).** Save merges three ways: `mergeEditorForm(formBase, form, editFormFromChar(latest))`. A field the user changed keeps the form value; every other field comes from the copy stored **now**. `formBase` is the form as last loaded or saved. A new field must be added to `editFormFromChar` (the form is the save body).
+- **Editor Lv Up only changes the form.** Leaving with an unsaved level asks first (`unsavedLevelWarning`, plus `beforeunload`). The navbar links are not guarded: `BrowserRouter` has no `useBlocker`.
+
 ## Critical Bugs (Fixed) — Don't Reintroduce These
 
 ### 1. Widget Component Inside Render (FOCUS LOSS BUG)
@@ -246,12 +252,8 @@ The same mistake survived in `RollBtn`, `ProfDot`, `SkillRow`, `SaveRow` and `Sp
 
 **Rule:** Never render any value from feat/feature arrays without checking its type first. Always extract string fields explicitly.
 
-### 6. Equipment Seed Script Wipes Everything
-**Problem:** `seed-equipment.js` had `deleteMany({})` which deleted ALL equipment including magic items from `seed-magic-items.js`.
-
-**Fix:** Each seed script only deletes its own category (`magical: true` vs `magical: { $ne: true }`).
-
-**Rule:** Seed scripts should never `deleteMany({})`. Always scope the delete.
+### 6. (Historical) Equipment seed script wiped everything
+The MongoDB seed scripts (and this bug — an unscoped `deleteMany({})`) were removed in v1.12.0. `client/src/data/*.json` is the only source of the built-in spells and equipment; edit those files directly.
 
 ---
 
@@ -325,7 +327,7 @@ These are written by the character sheet and are **not** part of the editor's fo
 - The strip regex must **not** eat a second dice group — `Flame Tongue` is `"1d8 + 2d6 fire"`, `Oathbow` `"1d8 + 3d6"`, `Frost Brand` `"1d8 + 1d6 cold"`. The lookahead is `(?![\d\s]*d)`, not a plain `(?!d)`, or `+ 12d6` gets partially stripped.
 - Truthiness is not a damage check. `Net`'s damage is the em dash `'—'`, which is truthy — guard on "has dice **or** has a digit", or the Net grows a dead damage button.
 - The button's **label must render the same sanitized string it rolls**, or the text and the result disagree.
-- Read-time sanitising is deliberate: do not "fix" `equipment.json`, or it desyncs from `server/seed-magic-items.js`.
+- Read-time sanitising is deliberate: `equipment.json` is the source of the built-in data now, and saved characters (and homebrew copied from it) already carry `"1d8+1"`-style strings — "fixing" the JSON would not fix them, the read-time sanitising does.
 
 ### The number recorded must be the number showing on the die
 A roll's value is **read off the settled die** — `readDie(def, quaternion)` in `utils/diceGeometry.js` — and the glow goes on the labels that show that value. Never produce the value any other way.
@@ -387,16 +389,20 @@ The navbar had the same failure (`⚙ Settings` clipped, document overflowing 18
 
 `cors()` is open and the server listens on every interface, so any web page in the user's browser could POST `/api/pull-update` or `/api/config/database`. A guard in `server.js` refuses state-changing `/api` requests whose `Origin` is neither the request's own host nor this machine's own address. **The Vite proxy shorthand `'/api': 'http://localhost:3001'` turns on `changeOrigin`** — a dev request arrives with `Origin: http://localhost:5173` but `Host: localhost:3001` — which is why "this machine" is allowed and a strict Origin == Host check would break every write in dev.
 
-Related: an `async` Express 4 handler that throws outside its `try` is an unhandled rejection, and Node exits on those — validate `req.body` fields' **types** inside the `try` (`{"mongoUri":123}` used to kill the server). `server.js` also logs `unhandledRejection` as a backstop. MongoDB-backed routers sit behind a `requireDb` guard that answers 503 at once instead of letting mongoose buffer for 10 s.
+Related: an `async` Express 4 handler that throws outside its `try` is an unhandled rejection, and Node exits on those — validate `req.body` fields' **types** inside the `try` (a non-string field used to kill the server). `server.js` also logs `unhandledRejection` as a backstop.
+
+**Endpoints that act with a stored secret are this-computer-only.** The campaign proxy (`/api/campaigns`), `/api/campaign-connection*` and `/api/campaign-host*` use the campaign-server password saved on this machine, so anyone on the player's LAN who could reach :3001 could otherwise act as that player. `requireLocal` (`server/localOnly.js`) needs all three: a loopback TCP peer, a `Host` header of localhost / 127.0.0.1 / [::1] (a DNS-rebinding page arrives with its own host name), and `originAllowed` — **for GET too** (open `cors()` would let a web page read the answers). Known blind spot, documented rather than engineered around: a LAN device browsing a dev server started with `vite --host` reaches :3001 through Vite's proxy (from 127.0.0.1, `Host: localhost`) and cannot be told apart; the launchers never pass `--host`. Unknown `/api/*` paths answer a JSON 404 before the SPA catch-all.
 
 ### Updates: only when strictly behind `origin/main`
 `/api/check-update`, `/api/pull-update`, `start.sh` and `start.bat` all compared `HEAD != origin/main` and then offered `git reset --hard origin/main` — which, on a checkout with unpushed commits (a developer's), silently threw them away. An update is offered only when `git merge-base --is-ancestor HEAD origin/main` succeeds **and** `git rev-list --count HEAD..origin/main` > 0. Use `git rev-parse --verify --quiet origin/main`: without `--verify`, a missing ref prints the literal string `origin/main`, so the "no remote" branch never ran.
 
-### Seed scripts delete only their own records (by name)
-Beyond "never `deleteMany({})`": a category or level filter still overlaps other scripts. `seed-equipment.js` inserts ten `magical: true` ammunition items that `seed-magic-items.js`'s `magical: true` delete wiped, and `deleteMany({ level: N })` in the spell seeds removed racial abilities and `seed-missing.js` spells at that level. Every delete is now scoped to `name: { $in: <this script's names> }`.
+### (Historical) Seed scripts
+The `server/seed-*.js` scripts, `update-descriptions.js` and `build-local-json.js` were removed in v1.12.0 with MongoDB; `client/src/data/*.json` is the source of the built-in data.
 
 ### Express JSON Limit
 `express.json({ limit: '10mb' })` is required because character data includes base64 portrait images. Default 100KB limit causes `PayloadTooLargeError`.
+- The **campaign server** (`campaignServer/app.js`) parses at most **8 MB** (sheet ≤ 1.5 MB + homebrew ≤ 1.5 MB + portrait ≤ 2 MB of data URL, with room), and only **after** the password check — an oversized body answers 413 `{ error: 'Too large' }`.
+- The **campaign proxy** (`campaignProxy.js`) refuses a reply over **16 MB** (`Content-Length` or streamed) with 502 `bad-reply`.
 
 ### Git Safe Directory
 Windows users cloning via `start.bat` may hit "dubious ownership" errors. The auto-update endpoint adds `safe.directory` config before any git operations. Both launchers do the same (`start.bat` and `start.sh`) — keep it before any other `git` call; a FUSE-mounted NTFS partition on Linux is a classic trigger too.
@@ -404,15 +410,12 @@ Windows users cloning via `start.bat` may hit "dubious ownership" errors. The au
 ### `node_modules` is platform-specific — never share it across OSes without rebuilding
 Vite's rollup and esbuild install a native binary for the current OS as optional dependencies; a tree built on Windows fails on Linux with `Cannot find module @rollup/rollup-linux-x64-gnu` (and vice versa). This checkout lives on a shared NTFS partition and is used from both. `scripts/ensure-deps.js` owns the fix: it writes a marker `node_modules/.ond-platform` (`linux-x64`, `win32-x64`, …) and wipes + reinstalls the tree when the marker is missing or does not match the running `process.platform-process.arch`. Both launchers (`start.bat`, `start.sh`) and the root `postinstall` call it; **do not add a bare `npm install` to a launcher** — it does not repair a foreign tree. `node --test scripts/ensure-deps.test.js` covers the decision logic (it deliberately runs on Node's built-in runner, because vitest itself cannot start on a foreign tree).
 
-### `querySrv ECONNREFUSED` is the player's DNS, not the database or the connection string
-A `mongodb+srv://` string does not name the servers; the driver finds them with SRV and TXT DNS queries, which Node.js sends **itself** (c-ares) straight to the computer's DNS server — not through the operating system's resolver that browsers and `git` use. Many home routers, VPNs and Windows setups refuse those, so "the internet works" and the string is right, yet the connection fails with `querySrv ECONNREFUSED _mongodb._tcp.cluster0.….mongodb.net`. This hit every one of the owner's friends on the first try (2026-11-29).
-
-- All connections go through `connectWithFallback` (`server/mongoConnect.js`): direct → public DNS servers → lookup over HTTPS + a plain `mongodb://` host list. **Never call `mongoose.connect` / `createConnection` with a user's string directly**, including in a "test connection" — the test must succeed exactly when the real connection would.
-- The fallbacks run only for a lookup failure. A wrong password ("bad auth") or an address Atlas does not allow (server-selection timeout, "IP that isn't whitelisted") must surface as themselves, once.
-- To reproduce on any machine: `dns.setServers(['127.0.0.1:9'])` before connecting.
-- This is the *first* hurdle. Once the address resolves, Atlas still has to allow the player's IP (Network Access → Allow Access from Anywhere).
-- **"Database not connected" must always come with a reason.** Players report the red text verbatim, and a bare "not connected" sent everyone round in circles (2026-11-29). The server keeps the last failure (`dbProblem.error`) and `/api/health` returns it with `configured` and `version`; Settings turns those into an instruction. A new way to fail to connect should get a line in `friendlyError`.
-- **The page and the server update separately.** "Check Updates" replaces the files and the Vite page picks the new code up, but the running Node server keeps the old code until the app is restarted. Settings compares `/api/health`'s `version` with its own `VERSION` and says so.
+### A campaign-server connection problem must always come with a reason
+Players report the red text verbatim, and a bare "not connected" sends everyone round in circles (it did with MongoDB Atlas, 2026-11-29: first the SRV lookup, then Atlas's IP allow-list). Every way to fail has a `code` and a sentence:
+- **The proxy's `describeFetchError`** (`server/campaignConnection.js`): `refused` ("… refused the connection: the host's campaign server is not running, or the port is forwarded to the wrong computer."), `timeout` ("No answer from … The port is probably not forwarded on the host's router, a firewall blocks it, or the host is offline."), `bad-address`, `unreachable` (anything else, with the raw code in brackets). `testConnection` (Join's Test/Connect) maps thrown errors through the same function, so Join and the running pages say the same thing.
+- **Connect tests with the same ping + whoami path the proxy uses** and saves only on success; **Test is a dry run** (`dryRun: true`: nothing saved, the current connection and its `rejected` flag untouched). Further codes: `not-ond` (something else answered), `protocol`, `bad-password`, `too-many-attempts`, `too-many-requests`, `busy`, `not-ready`, `not-connected`, `bad-reply`, and the client's own `own-server-down` (status 0 — also produced for Vite's empty `500 text/plain` when :3001 is down, see `ownServerDownReply`; under the launchers' dev server fetch never throws for a dead own server). They are all in the client's `CONNECTION_CODES` — **a new way to fail needs a code, a sentence and an entry there.**
+- `campaign-not-found` is **not** a connection problem; it is the one answer that may clear a local link (see "Campaigns: one host runs the campaign server").
+- **The page and the server update separately.** "Check Updates" replaces the files and the Vite page picks the new code up, but the running Node server keeps the old code until the app is restarted. The Campaigns page compares `GET /api/campaign-host`'s `version` with its own `VERSION` (`serverVersionMismatch`) and shows the restart hint. An old server answers that unknown path with **200 `index.html`** (its SPA catch-all), so "2xx but not JSON" counts as a mismatch too; the new server answers unknown `/api/*` with a JSON 404.
 
 ### Launchers: a retry loop must never open a window per pass, and must end without a key press
 `pause` (bat) and `read` (sh) are not guaranteed to wait: with no keyboard attached they return at once. `start.bat`'s Node.js check was "not found → open the download page → `pause` → `goto START`"; opened on Linux, where `.bat` runs in Wine with no console, it opened nodejs.org about 13 times a second until the session was killed. Rules, for both launchers:
@@ -440,7 +443,6 @@ In dev mode, the Vite dev server proxies `/api/*` requests to `localhost:3001`. 
 - `ond-char-index` — Character ID index. Written by `createCharacter`'s local fallback, but the character list is actually rebuilt by scanning `ond-char-` prefixed keys, so this index is effectively **write-only / dead** — don't rely on it.
 - `ond-homebrew` — Array of homebrew items
 - `ond-theme` — Theme state object `{ preset, overrides, activeCustomName }`
-- `ond-data-source` — 'local' or 'db' (defaults to local; controls spells/equipment data source)
 - `ond-custom-presets` — Custom UI theme presets
 - `ond-dice-theme` — Dice theme selection and settings
 - `ond-custom-dice-presets` — Custom dice theme presets
@@ -450,7 +452,6 @@ In dev mode, the Vite dev server proxies `/api/*` requests to `localhost:3001`. 
 - `ond-tab-{charId}` — Last active character-sheet tab, per character (`actions`, `spells`, `inventory`, `features`, `subclass`, `progression`, `background`, `notes`); an unknown value falls back to `actions` (`shownTab`) instead of rendering an empty panel
 - `ond-last-character` — Last viewed character ID
 - `ond-dice-force` — Dice throw force level (1-4, default 2)
-- `ond-db-uri` — Cached MongoDB URI shown in the Settings UI
 - `ond-player-name` — Player display name used for campaign join / roll-log attribution. **It is the player's whole identity in a campaign** (no accounts): the campaign's `players[].playerName`, the shared sheet and the initiative combatant are all matched by this exact string
 
 ### Heavy Armor AC
@@ -462,28 +463,38 @@ Heavy armor does NOT add DEX modifier. The `calcAC` useMemo must check subcatego
 **Rule:** For display, derive class features from class data by level (`getClassLevels(class, ruleset)` for names, `CLASSES[class].features` + `listSubclassFeatures(class, subclass, ruleset, level)` for descriptions) rather than trusting `char.features`. The Actions tab's "Class Features & Actions" list does exactly this and merges any stored `char.features` extras on top. Filter bookkeeping rows with the `isNoise()` predicate: `ASI`, `Fighting Style`, and generic `<X> Feature` subclass placeholders (`Oath Feature`, `Domain Feature`, etc. — matched by `isSubclassPlaceholder`), which are replaced by the resolved subclass features. On the Progression rows, match placeholders with `isSubclassPlaceholder` **only**, never the whole noise predicate: it also matches `ASI` and would append the subclass feature twice on the 2014 Cleric 8 row.
 
 ### Campaign sharing: the copy never flows back, and a shared sheet never writes
-Characters are local only (CLAUDE.md). A campaign holds a **read-only copy** of a linked character (`CampaignSheet`), built by `buildShare` and uploaded by the owner's app. Rules that keep it that way:
+Characters are local only (CLAUDE.md). A campaign holds a **read-only copy** of a linked character (a shared-sheet record on the campaign server), built by `buildShare` and uploaded by the owner's app. Rules that keep it that way:
 
-- **Never read a `CampaignSheet` into a character.** Not on load, not as a "restore", not to fill a missing field. It lacks `notes` and the portrait by design, and it can be older than the local copy. The only consumers are the Players tab (summary) and `SharedSheet` (view).
+- **Never read a shared sheet into a character.** Not on load, not as a "restore", not to fill a missing field. It lacks `notes` and the portrait by design, and it can be older than the local copy. The only consumers are the Players tab (summary) and `SharedSheet` (view).
 - **A sheet opened from a campaign must not write anything.** `CharacterSheet` gets it through `useCharacter(id, { sharedChar })`, whose mutators are no-ops, under the id `shared-<sheetId>`. Any **new** `localStorage.setItem` or `fetch` in `CharacterSheet.jsx` must be skipped for it — check `readOnly` (or `isSharedId(charId)` in the module-level layout helpers). The E2E check is: open a shared sheet, then confirm `localStorage` has no `ond-char-`, `ond-layout-`, `ond-columns-`, `ond-sidebar-`, `ond-tab-` or `ond-last-character` key for it.
 - **The shared homebrew overlay is memory-only.** `setSharedHomebrew` feeds `readHomebrew()` (consumption) and nothing else. Never route it through `readHomebrewRaw`/`writeHomebrew`, and always clear it on unmount, or another player's items leak into the viewer's own pages.
-- **The portrait travels separately, and never inside a roll.** A portrait is a base64 data URL inside the character. Sending it with every roll put up to 200 copies in the campaign document (MongoDB's limit is 16 MB per document). It is uploaded once per change (`avatarSig` handshake) into the `CampaignSheet`, and pages load it from `GET …/sheets/:sheetId/avatar`. An `/uploads/…` portrait is a file on its owner's machine — other players cannot load it; the route inlines it.
-- **Store the sheet as JSON text.** Character maps are keyed by item/feature names; a name with `.` or a leading `$` breaks or misbehaves as a MongoDB field name.
-- **Linking is two writes that must agree:** `players[].characterId` on the campaign and `campaignId` on the local character. The sheet posts rolls, shares itself and shows the turn bar **only** when the local character has `campaignId` — until sheet sharing was added nothing ever set it, so the roll log stayed empty for everyone. `setLocalCampaignLink` is the one function that writes it (and clears it from every other character); it does not bump `updatedAt`, because linking is not an edit.
-- **`char.campaignId` can change from outside the sheet** (the campaign page, possibly in another tab). `useCharacter` adopts that one field from the `storage` event; without it the open sheet's next save restores the old value.
+- **The portrait travels separately, and never inside a roll.** A portrait is a base64 data URL inside the character. Sending it with every roll put up to 200 copies in the campaign record. It is uploaded once per change (`avatarSig` handshake) into the shared sheet (stored in its own `.avatar.txt` file on the host), and pages load it from `GET …/sheets/:sheetId/avatar`. An `/uploads/…` portrait is a file on its owner's machine — other players cannot load it; **the uploader's own proxy inlines it** before forwarding, and the campaign server refuses `/uploads/` paths (`cleanAvatarUrl`), so it never reads files because a friend asked.
+- **Store the sheet as JSON text.** Character maps are keyed by item/feature names (`"Arrows, +1"`, `"$x"`); as text every key survives untouched, the size check is one string length, and old copies stay readable.
+- **Linking is two writes that must agree:** `players[].characterId` on the campaign and `campaignId` on the local character. The sheet posts rolls, shares itself and shows the turn bar **only** when the local character has `campaignId` — until sheet sharing was added nothing ever set it, so the roll log stayed empty for everyone. `setLocalCampaignLink` is the one function that writes it — and `campaignServerId`, the campaign server it belongs to (and clears both from every other character); it does not bump `updatedAt`, because linking is not an edit.
+- **`char.campaignId` can change from outside the sheet** (the campaign page, possibly in another tab; or the sheet's own turn bar / share hook clearing a stale link). `useCharacter` adopts the link fields from the `storage` event (`applyStoredCampaignLink`, which compares **both** `campaignId` and `campaignServerId`) and drops them on the same-tab `ond-campaign-link-cleared` event (`withoutCampaignLink`); without these the open sheet's next save restores the old value.
 
-### Campaigns: every player has their own server — the database is the only shared thing
-There is no central OND server. `fetch('/api/characters/<someone else's id>')` asks **your own** machine, which has never seen that character; that is why the old Players tab only ever showed your own HP. Anything other players must see has to be written to MongoDB.
-
-Consequences for campaign routes:
-- **Several servers write one campaign document within the same second** (a roll, an initiative, "next turn"). Use `mutateCampaign` (versioned save + retry), or a single atomic update (`$push` with `$slice` for the roll log). Plain `findById` → change → `save()` is **not** safe, and not for the reason you would expect: Mongoose's built-in versioning only covers *some* array changes. Replacing a whole sub-document (`c.encounter = {…}`) or setting a plain field saves with no version check at all, and setting `combatants.N.field` checks `__v` but does not raise it. So "End Encounter" racing a player's roll wrote that roll into slot N of the new, empty list — MongoDB pads the gap with `null`s — and every later save of that campaign failed validation. `mutateCampaign` calls `campaign.increment()` before saving, which makes every changing save check **and** raise the version.
-- **Never accept a whole campaign back from a client.** `PUT /:id` whitelists its fields; a page that loaded the campaign a minute ago would otherwise overwrite the players, the roll log and the encounter.
+### Campaigns: one host runs the campaign server; every player's own server proxies to it
+There is no central OND server. One player (usually the DM) runs the campaign server from their app (`server/campaignServer/`, a second HTTP server on its own port, default 3005); every player's own :3001 forwards `/api/campaigns/*` to it (`server/campaignProxy.js`). `fetch('/api/characters/<someone else's id>')` still asks **your own** machine, which has never seen that character — anything other players must see has to go through the campaign server. Rules for campaign code:
+- **All changes go through the store's lock** — `store.mutate(id, fn)` or `store.exclusive(async tx => …)`. Several players change the same campaign in the same second (a roll, an initiative, "next turn"); the lock serialises them. **Inside `exclusive` use only `tx.*`**: the mutex is a promise chain and is not re-entrant — a public mutator there would deadlock, so it rejects at once with `store: use tx inside exclusive`. Leave/unlink do the player change and the sheet removal in one `exclusive`.
+- **Every sub-document gets an `_id`** — players, sessions, rolls, combatants — via `newPlayer`/`newSession`/`newRoll`/`withId` (Mongoose used to do this silently). The tracker depends on it: whose turn it is is a combatant id.
+- **Ids are 24-hex strings, validated (`ID_RE`) before any file path**; a player name is never part of a file name.
+- **Never accept a whole campaign back from a client.** `PUT /:id` whitelists its fields (`cleanEditable`); a page that loaded the campaign a minute ago would otherwise overwrite the players, the roll log and the encounter.
 - **Whose turn it is is a combatant id, not an index.** The order re-sorts every time someone rolls, joins or is removed.
-- **Turn changes carry the turn the caller saw** (`{ from }`). The DM and the player whose turn it is can both press at once; without the check the turn skips somebody.
-- **A background refresh must never be able to link.** `PUT …/sheets` links a character only with `link: true`, which only the campaign page's picker sends. A refresh (the sheet's `useCampaignShare`, the campaign page's keep-current effect) is accepted only for the character that is already linked, and answers 409 otherwise. Before that rule, a refresh that overlapped "Stop Sharing" — or came from another tab or device still holding an old `campaignId` — silently re-created the share.
-- **Never compare timestamps made on different machines.** Each roll is stamped by its own player's server. "Rolls newer than the last one I have" lost every roll from a computer whose clock ran behind; the page now asks for what comes *after roll id X* in the log.
+- **Turn changes carry the turn the caller saw** (`{ from }`). The DM and the player whose turn it is can both press at once; without the check the turn skips somebody. (With a single combatant both presses legitimately match `from`.)
+- **A background refresh must never be able to link.** `PUT …/sheets` links a character only with `link: true`, which only the campaign page's picker sends. A refresh is accepted only for the character that is already linked, and answers 409 otherwise.
+- **Never compare timestamps made on different machines.** The host stamps rolls now, but the page still asks for what comes *after roll id X* in the log — keep it that way for anything a client stamps.
 - **A poll that was in flight during a local action is stale.** `CampaignView` drops it (`changeSeq`). Applying it once showed a just-unlinked character as linked again — and the keep-my-sheet-current effect then re-shared it, undoing the unlink on the server.
-- **Players update at different times.** A player on an older version keeps working (their server ignores fields it does not know and only saves the paths it changed), but shares no sheet and has no tracker until they update.
+- **Players on different versions:** v1.12 and later cannot talk to v1.11 (which used MongoDB Atlas) at all; everyone in a group needs the same version.
+- **A local link is cleared only by `shouldClearCampaignLink` + `dropStaleCampaignLink`:** 404 + `code: 'campaign-not-found'` + an upstream `X-OND-Server-Id` + the character's `campaignServerId` matching or absent (an old link). **Never** on a network error, 401, 429 or 5xx. The proxy **never invents `X-OND-Server-Id`** (its own answers carry none), the campaign server's catch-all 404 and the join-code 404 never carry `campaign-not-found`, and shared (read-only) sheets never clear anything (both callers are gated by `!readOnly`). Clearing must go through `dropStaleCampaignLink`, so the open sheet in the same tab drops the link from memory too.
+
+### The campaign server is exposed to the internet
+Once the host forwards the port, anyone can reach it. The password is the trust boundary (anyone with it can delete campaigns or spam rolls, as with Atlas). Rules:
+- **Only `/api/campaign-server/*` and `/api/campaigns/*` may ever be mounted on it** (`campaignServer/app.js`). No static files, no client, no characters, no config, no homebrew inbox, no uploads. **No CORS** — no web page can drive it from a visitor's browser.
+- **Auth runs before the body parser**, so an unauthenticated 8 MB body is never parsed. Errors are generic (`{ error: 'Server error' }`, logged on the host) — never `err.message` or a stack.
+- Limits are keyed by `req.socket.remoteAddress` only, **never `X-Forwarded-For`**; IPv6 per **/64**. 5 distinct wrong passwords in 10 minutes block for 1 minute, doubling up to an hour; a 600/minute request cap; at most 2 scrypt checks at once and 32 waiting (else 503 `busy`); `headersTimeout`/`requestTimeout`/`maxConnections` set.
+- The verified password's SHA-256 digest is cached (scrypt costs ~50 ms per poll otherwise); `authenticator.reset()` clears it — and the failed-digest memory — whenever the password changes.
+- **A repeated identical wrong password must not count** (the per-client failed-digest memory answers it at once, with no scrypt), identical attempts in flight share one check, **and** the player's proxy stops forwarding after a `bad-password` reply until new credentials are saved (`connections.isRejected()`). Both exist so a player's stale pollers (CampaignView every 3 s, the turn bar, SharedSheet, the share hook) cannot lock them out after the host changes the password. Keep both.
+- The password travels in plain text over HTTP (base64 is encoding, not encryption) — the host panel says not to reuse one. Each player's `campaign-connection.json` stores it in plain text, including the host's own (next to the hashed `config.json`).
 
 ### Feat Effects on the Character Sheet
 Feats affect the sheet through two channels:
@@ -581,7 +592,7 @@ Cantrip damage scales on the **5/11/17** tiers by **character** level, in both 2
 - **`source: 'race'`** — all 15 racial pseudo-spells with level-0 damage, including the ten Dragonborn Breath Weapons, which progress 2d6/3d6/4d6/5d6 at levels **1/6/11/16**, a different tier set entirely.
 - Homebrew cantrips have no `source`, so they scale by design. Corollary, accepted: because the set is name-keyed, a homebrew spell *named* "Eldritch Blast" is excluded too.
 
-**Do not key cantrip scaling on `scaling`.** Measured in `spells.json`: `scaling` is `''` on 382 entries, absent on 68, and a dice string on 71. There is **no** `"None"` value anywhere in the file — that string is only the label of an `<option value="">` in `Spells.jsx`. The DB seeds (`server/seed-cantrips.js`) additionally write the sentinel `scaling: 'cantrip'`, which never appears in the local JSON; `Spells.jsx`'s own "+ Add Spell" form still offers it, so do not delete that option without changing the form.
+**Do not key cantrip scaling on `scaling`.** Measured in `spells.json`: `scaling` is `''` on 382 entries, absent on 68, and a dice string on 71. There is **no** `"None"` value anywhere in the file — that string is only the label of an `<option value="">` in `Spells.jsx`. The `'cantrip'` sentinel never appears in the local JSON (the DB seeds that wrote it were removed in v1.12.0); it survives only as an option in `Spells.jsx`'s "+ Add Spell" form, which maps it to `''` on save (homebrew cantrips scale by level without it, and `validateHomebrew` rejects `scaling` on a level-0 spell).
 
 ### Active Weapon-Buff Spells
 `SPELL_WEAPON_RIDERS` (dndConstants) maps spells like Hunter's Mark/Hex to `{ die, type }`. `char.activeBuffs` holds the currently-active ones; the Spells tab's Activate toggle spends a slot and adds the name, `doLongRest` clears them, and the Actions tab appends `+die` to weapon damage formulas and shows a badge. To add a spell, add it to `SPELL_WEAPON_RIDERS` — no other change needed.

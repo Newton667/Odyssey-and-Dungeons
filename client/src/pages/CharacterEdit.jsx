@@ -13,6 +13,7 @@ import { CLASSES, RACES, SAVING_THROWS_BY_CLASS, spellcastingAbilityFor, spellLi
 import { subclassSelectOptions, subclassHpDelta, thirdCasterSpellInfo, thirdCasterSchoolStatus } from '../utils/subclassData';
 import { extraSpellNames, getAlwaysPreparedSpells, allowedSpellClasses } from '../utils/spellAccess';
 import { getCharClasses, isMulticlass, syncPrimaryFromClasses, formatHitDice, formatClasses } from '../utils/multiclass';
+import { unsavedLevelWarning, mergeEditorForm } from '../utils/charSync';
 import { buildSubclassPanel, withClassSubclass } from '../utils/subclassPanel';
 import { queryLocalEquipment, queryLocalSpells } from '../data/localDataService';
 import { readHomebrew } from '../utils/homebrew';
@@ -114,6 +115,68 @@ function getSpellLimits(cls, lvl, abilityMod, ruleset = '2014', featNames = [], 
 // Sections are keyed by NAME (the `section` state holds e.g. 'Spells'), never by index — inserting one used to shift every panel.
 const SECTIONS = ['Basic Info', 'Subclass', 'Ability Scores', 'Skills', 'Combat', 'Equipment', 'Spells', 'Features & Feats', 'Details', 'Notes', 'Settings', 'Stat Breakdown'];
 
+// The editor's form, built from a stored character. Also used at Save time on the CURRENT stored
+// copy, so fields the user did not touch can be taken from it (mergeEditorForm in charSync.js).
+function editFormFromChar(data) {
+  return {
+      name: data.name || '',
+      race: data.race || '',
+      class: data.class || '',
+      subclass: data.subclass || '',
+      ruleset: data.ruleset || '2014',
+      level: data.level || 1,
+      // A real multiclass array has to be in the form: the sheet reads class/level/subclass
+      // from it, so an editor that only changed the summary fields changed nothing there.
+      // Conditional — a plain `classes: undefined` key would delete the array on save.
+      ...(Array.isArray(data.classes) && data.classes.filter(c => c && c.class).length > 1
+        && { classes: data.classes.filter(c => c && c.class).map(c => ({ ...c })) }),
+      background: data.background || '',
+      alignment: data.alignment || '',
+      faith: data.faith || '',
+      avatarUrl: data.avatarUrl || '',
+      abilityScores: { ...data.abilityScores },
+      skillProficiencies: [...(data.skillProficiencies || [])],
+      skillExpertise: [...(data.skillExpertise || [])],
+      savingThrowProficiencies: [...(data.savingThrowProficiencies || [])],
+      maxHp: data.maxHp || 10,
+      armorClass: data.armorClass || 10,
+      acBonus: data.acBonus || 0,
+      acOverride: data.acOverride ?? null,
+      initiativeBonus: data.initiativeBonus || 0,
+      abilityBonuses: { ...(data.abilityBonuses || {}) },
+      speed: data.speed || 30,
+      hitDice: data.hitDice || '1d8',
+      proficiencyBonus: data.proficiencyBonus || 2,
+      levelingMethod: data.levelingMethod || 'milestone',
+      experiencePoints: data.experiencePoints || 0,
+      equipment: [...(data.equipment || [])],
+      gold: data.currency?.gp ?? data.gold ?? 0,
+      currency: data.currency || { cp: 0, sp: 0, ep: 0, gp: data.gold || 0, pp: 0 },
+      // Missing from the form, so the checkbox showed ticked for a character with tracking off.
+      trackAmmo: data.trackAmmo !== false,
+      preparedSpells: [...(data.preparedSpells || [])],
+      spellcastingAbility: data.spellcastingAbility || '',
+      features: [...(data.features || [])],
+      feats: [...(data.feats || [])],
+      // The form object *is* the save body — a field missing here is dropped
+      // on every save, which is how featSpellLists would vanish.
+      featSpellLists: { ...(data.featSpellLists || {}) },
+      traits: data.traits || '',
+      ideals: data.ideals || '',
+      bonds: data.bonds || '',
+      flaws: data.flaws || '',
+      notes: data.notes || '',
+      languages: [...(data.languages || [])],
+      toolProficiencies: [...(data.toolProficiencies || [])],
+      age: data.age || '',
+      height: data.height || '',
+      weight: data.weight || '',
+      eyes: data.eyes || '',
+      hair: data.hair || '',
+      skin: data.skin || '',
+  };
+}
+
 export default function CharacterEdit() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -129,6 +192,8 @@ export default function CharacterEdit() {
 
   // Editable form state
   const [form, setForm] = useState({});
+  // The form as last loaded or saved: Save compares against it to tell what the user changed.
+  const formBase = useRef(null);
   const [cropSrc, setCropSrc] = useState(null); // image source for cropper
 
   // Equipment search
@@ -170,63 +235,9 @@ export default function CharacterEdit() {
 
     const applyData = (data) => {
       setChar(data);
-      setForm({
-        name: data.name || '',
-        race: data.race || '',
-        class: data.class || '',
-        subclass: data.subclass || '',
-        ruleset: data.ruleset || '2014',
-        level: data.level || 1,
-        // A real multiclass array has to be in the form: the sheet reads class/level/subclass
-        // from it, so an editor that only changed the summary fields changed nothing there.
-        // Conditional — a plain `classes: undefined` key would delete the array on save.
-        ...(Array.isArray(data.classes) && data.classes.filter(c => c && c.class).length > 1
-          && { classes: data.classes.filter(c => c && c.class).map(c => ({ ...c })) }),
-        background: data.background || '',
-        alignment: data.alignment || '',
-        faith: data.faith || '',
-        avatarUrl: data.avatarUrl || '',
-        abilityScores: { ...data.abilityScores },
-        skillProficiencies: [...(data.skillProficiencies || [])],
-        skillExpertise: [...(data.skillExpertise || [])],
-        savingThrowProficiencies: [...(data.savingThrowProficiencies || [])],
-        maxHp: data.maxHp || 10,
-        armorClass: data.armorClass || 10,
-        acBonus: data.acBonus || 0,
-        acOverride: data.acOverride ?? null,
-        initiativeBonus: data.initiativeBonus || 0,
-        abilityBonuses: { ...(data.abilityBonuses || {}) },
-        speed: data.speed || 30,
-        hitDice: data.hitDice || '1d8',
-        proficiencyBonus: data.proficiencyBonus || 2,
-        levelingMethod: data.levelingMethod || 'milestone',
-        experiencePoints: data.experiencePoints || 0,
-        equipment: [...(data.equipment || [])],
-        gold: data.currency?.gp ?? data.gold ?? 0,
-        currency: data.currency || { cp: 0, sp: 0, ep: 0, gp: data.gold || 0, pp: 0 },
-        // Missing from the form, so the checkbox showed ticked for a character with tracking off.
-        trackAmmo: data.trackAmmo !== false,
-        preparedSpells: [...(data.preparedSpells || [])],
-        spellcastingAbility: data.spellcastingAbility || '',
-        features: [...(data.features || [])],
-        feats: [...(data.feats || [])],
-        // The form object *is* the save body — a field missing here is dropped
-        // on every save, which is how featSpellLists would vanish.
-        featSpellLists: { ...(data.featSpellLists || {}) },
-        traits: data.traits || '',
-        ideals: data.ideals || '',
-        bonds: data.bonds || '',
-        flaws: data.flaws || '',
-        notes: data.notes || '',
-        languages: [...(data.languages || [])],
-        toolProficiencies: [...(data.toolProficiencies || [])],
-        age: data.age || '',
-        height: data.height || '',
-        weight: data.weight || '',
-        eyes: data.eyes || '',
-        hair: data.hair || '',
-        skin: data.skin || '',
-      });
+      const initial = editFormFromChar(data);
+      formBase.current = initial;
+      setForm(initial);
       // Initialize ability score method from existing scores
       const s = data.abilityScores || {};
       setManualScores({ strength: s.strength || 10, dexterity: s.dexterity || 10, constitution: s.constitution || 10, intelligence: s.intelligence || 10, wisdom: s.wisdom || 10, charisma: s.charisma || 10 });
@@ -268,6 +279,18 @@ export default function CharacterEdit() {
   }, [id]);
 
   const set = (key, val) => setForm(prev => ({ ...prev, [key]: val }));
+
+  // Lv Up only changes the form — leaving before Save Changes silently dropped the level.
+  const confirmLeave = (e) => {
+    const warning = char && unsavedLevelWarning(char, form);
+    if (warning && !window.confirm(warning)) e.preventDefault();
+  };
+  useEffect(() => {
+    if (!char || !unsavedLevelWarning(char, form)) return;
+    const onBeforeUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [char?.level, form.level]);
 
   // Toggle arrays
   const toggleArr = (key, val) => setForm(prev => {
@@ -505,16 +528,29 @@ export default function CharacterEdit() {
     // (Fields this form edits, like equipment, still come from the form.)
     let latest = char;
     try { latest = JSON.parse(localStorage.getItem(`ond-char-${id}`) || 'null') || char; } catch { /* keep snapshot */ }
+    // Fields the user did not change here come from the stored copy, not from the editor's
+    // snapshot: a level-up done on the sheet in another tab while this editor was open must not
+    // be written back to the old level (or HP, hit dice, classes) by Save.
+    const sentForm = form;
+    const resolved = mergeEditorForm(formBase.current || sentForm, sentForm, editFormFromChar(latest));
     const body = {
-      ...form,
-      proficiencyBonus: computedProfBonus,
-      currentHp: Math.max(0, Math.min((latest.currentHp ?? form.maxHp) + pendingHpGain, form.maxHp)),
+      ...resolved,
+      proficiencyBonus: profBonus(resolved.level || 1),
+      currentHp: Math.max(0, Math.min((latest.currentHp ?? resolved.maxHp) + pendingHpGain, resolved.maxHp)),
     };
     // Always write the local copy first (local-first — matches the server's
     // {...existing, ...body} merge so fields the edit form doesn't manage survive).
     const merged = { ...latest, ...body, updatedAt: new Date().toISOString() };
     // A single class keeps class/level/subclass authoritative; drop a leftover one-element array.
     if (!body.classes && Array.isArray(merged.classes) && merged.classes.length < 2) delete merged.classes;
+    const afterSave = (saved, sent) => {
+      const fresh = editFormFromChar(saved);
+      formBase.current = fresh;
+      // Anything typed while the save was in flight stays; everything else shows the saved copy.
+      setForm(prev => mergeEditorForm(sent, prev, fresh));
+      setChar(saved);
+      setPendingHpGain(0);
+    };
     try {
       localStorage.setItem(`ond-char-${id}`, JSON.stringify(merged));
     } catch (err) {
@@ -537,14 +573,12 @@ export default function CharacterEdit() {
         });
         if (!res.ok) throw new Error('save failed');
       }
-      setChar(merged);
-      setPendingHpGain(0);
+      afterSave(merged, sentForm);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch {
       // Server unreachable, but the local copy is saved — treat as a soft success.
-      setChar(merged);
-      setPendingHpGain(0);
+      afterSave(merged, sentForm);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } finally { setSaving(false); }
@@ -600,7 +634,7 @@ export default function CharacterEdit() {
           <button className="btn btn-primary" onClick={save} disabled={saving} style={{ padding: '8px 24px' }}>
             {saving ? 'Saving...' : 'Save Changes'}
           </button>
-          <Link to={`/characters/${id}`} className="btn btn-ghost">← Back to Sheet</Link>
+          <Link to={`/characters/${id}`} onClick={confirmLeave} className="btn btn-ghost">← Back to Sheet</Link>
         </div>
       </div>
 
@@ -654,7 +688,7 @@ export default function CharacterEdit() {
                               set('maxHp', (form.maxHp || 0) + hpGain);
                               setPendingHpGain(g => g + hpGain);
                               set('hitDice', formatHitDice({ classes }));
-                              alert(`${classes[0].class} leveled to ${classes[0].level} (total ${patch.level}). +${hpGain} HP${subHp ? ` (incl. +${subHp} Draconic)` : ''}.`);
+                              alert(`${classes[0].class} leveled to ${classes[0].level} (total ${patch.level}). +${hpGain} HP${subHp ? ` (incl. +${subHp} Draconic)` : ''}. Click Save Changes to keep it.`);
                               return;
                             }
                             const newLevel = (form.level || 1) + 1;
@@ -673,7 +707,7 @@ export default function CharacterEdit() {
                             setPendingHpGain(g => g + hpGain);
                             set('hitDice', `${newLevel}${hd}`);
                             set('proficiencyBonus', newPB);
-                            alert(`Leveled up to ${newLevel}!\n+${hpGain} HP (${hd} avg ${avg} + ${conMod} CON${featHp ? ` + ${featHp} feats` : ''}${subHp ? ` + ${subHp} Draconic` : ''})\nNew Max HP: ${newMaxHp}`);
+                            alert(`Leveled up to ${newLevel}!\n+${hpGain} HP (${hd} avg ${avg} + ${conMod} CON${featHp ? ` + ${featHp} feats` : ''}${subHp ? ` + ${subHp} Draconic` : ''})\nNew Max HP: ${newMaxHp}\nClick Save Changes to keep it.`);
                           }}>
                           Lv Up
                         </button>
@@ -2086,7 +2120,7 @@ export default function CharacterEdit() {
             <button className="btn btn-primary" onClick={save} disabled={saving} style={{ padding: '10px 32px', fontSize: '14px' }}>
               {saving ? 'Saving...' : 'Save Changes'}
             </button>
-            <Link to={`/characters/${id}`} className="btn btn-ghost" style={{ padding: '10px 20px' }}>Back to Sheet</Link>
+            <Link to={`/characters/${id}`} onClick={confirmLeave} className="btn btn-ghost" style={{ padding: '10px 20px' }}>Back to Sheet</Link>
           </div>
         </div>
       </div>

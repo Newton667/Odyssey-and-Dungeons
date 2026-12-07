@@ -2,8 +2,8 @@
 
 ## Tech Stack
 - **Frontend**: React 18 + Vite + React Router
-- **Backend**: Express.js + Mongoose
-- **Database**: MongoDB Atlas (optional, app works fully offline)
+- **Backend**: Express.js (no database; MongoDB/Mongoose were removed in v1.12.0)
+- **Campaigns**: a campaign server one player hosts from their own app — JSON files on the host, one password, every player's own server proxies to it
 - **3D Dice**: Three.js + Cannon.js physics engine
 - **Deployment**: `start.bat` (Windows) / `start.sh` (Linux) launchers with git auto-updates; `scripts/ensure-deps.js` keeps `node_modules` matched to the running platform
 
@@ -24,11 +24,13 @@ OND/
 │   ├── vite.config.js       # Vite config with API proxy
 │   └── package.json
 ├── server/                  # Express backend
-│   ├── models/              # Mongoose schemas
-│   ├── routes/              # API route handlers
+│   ├── campaignServer/      # The host's campaign server: model, JSON file store, auth, routes, app, host controller
+│   ├── routes/              # API route handlers (characters, homebrew inbox)
 │   ├── data/characters/     # Local character JSON files
-│   ├── seed-*.js            # Database seed scripts
-│   ├── build-local-json.js  # Export DB data to local JSON
+│   ├── data/campaign-server/        # (host only, gitignored) campaigns, shared sheets, config.json
+│   ├── data/campaign-connection.json # (gitignored) the campaign server this player uses + its password
+│   ├── campaignProxy.js     # /api/campaigns → the saved campaign server
+│   ├── campaignConnection.js, campaignHostRoutes.js, localOnly.js, netInfo.js, publicIp.js
 │   └── server.js            # Express entry point
 ├── Docs/                    # Documentation
 ├── scripts/
@@ -44,8 +46,8 @@ OND/
 ## Data Flow
 
 ### Local-First Architecture
-1. **Characters**: Local only. The character list, sheet, and creation flow read/write `localStorage` and mirror to `server/data/characters/` JSON files when the server is reachable. There is **no MongoDB sync** for characters (see Sync Flow below).
-2. **Equipment & Spells**: Bundled as static JSON in `client/src/data/`, loaded at import time
+1. **Characters**: Local only. The character list, sheet, and creation flow read/write `localStorage` and mirror to `server/data/characters/` JSON files when the server is reachable. Characters are never uploaded anywhere else (see Sync Flow below).
+2. **Equipment & Spells**: Bundled as static JSON in `client/src/data/`, loaded at import time — the only source of the built-in data (the MongoDB "Database" data source and the seed scripts were removed in v1.12.0)
 3. **Homebrew**: Saved to `localStorage` under `ond-homebrew` key, accessed **only** through `client/src/utils/homebrew.js`. Consumers read via `readHomebrew()`, which normalises old records in memory (legacy field names, missing lists, text where a number belongs) and hides anything it cannot understand. Mutations (`save`/`delete`/`import`/`duplicate`) read via `readHomebrewRaw()` and rewrite only the record the user touched — everything else, including records the normaliser skips, is passed through untouched. There is no migration pass and no schema-version field.
 4. **Settings/Preferences**: All in `localStorage` (themes, layouts, widget positions)
 
@@ -68,22 +70,24 @@ This matters because the sheet writes fields that the server backup historically
 ### Multiclass Data Shape
 Characters may hold a `classes` array (`[{class, subclass, level}]`) alongside the summary fields `class`/`subclass` (primary = `classes[0]`) and `level` (total). Single-class characters omit `classes` — and a stored one-element array (written by older sheet level-ups) is ignored in favour of the top-level fields. All class-derived math (spell slots, features, extra attack, hit dice, proficiency bonus) flows through `utils/multiclass.js`, which normalizes both shapes via `getCharClasses(char)` so existing single-class saves need no migration. See `known-patterns-and-gotchas.md` → "Multiclassing."
 
-### Database Mode (Optional)
-When a MongoDB URI is configured:
-- Equipment/Spells can be served from the database
-- Campaigns use MongoDB for multiplayer features
-- Characters are **not** synced to MongoDB (local files only) — a campaign holds a read-only **copy** of a linked character, never the character
+### Campaign server
+One player (usually the DM) hosts the campaigns from their own app; MongoDB is gone (removed in v1.12.0).
+- **Two HTTP servers in the host's one Node process.** The normal app server (:3001) owns a campaign-host controller (`server/campaignServer/host.js`). **Start Campaign Server** on the Campaigns page creates a second, campaign-only Express app (`campaignServer/app.js`) on its own port (default **3005**), listening on all interfaces; the host forwards that port on their router. It mounts only `GET /api/campaign-server/ping`, `GET /api/campaign-server/whoami` and `/api/campaigns/*` — no static files, no characters, no config, no CORS.
+- **Storage:** JSON files under `server/data/campaign-server/` (`OND_CAMPAIGN_DIR` overrides; gitignored): `campaigns/<id>.json`, `sheets/<campaignId>/<sheetId>.json` and `.avatar.txt`, and `config.json` (port, scrypt password hash, `autoStart`, `serverId`). Atomic writes; every change runs under one in-process lock (`store.exclusive(tx => …)`).
+- **Password:** one per server, stored only as a scrypt hash; sent by players' servers as `X-OND-Campaign-Key` (base64 of UTF-8), checked before the body is parsed, with per-address limits.
+- **Every player's own :3001 proxies `/api/campaigns/*`** to the campaign server saved in `server/data/campaign-connection.json` (`OND_CAMPAIGN_CONNECTION_FILE`) — `server/campaignProxy.js`. The browser never talks to the campaign server: Node can say *why* a connection failed, `<img>` portraits need no header, and the exposed port needs no CORS. The proxy, `/api/campaign-connection*` and `/api/campaign-host*` are **loopback-only** (`localOnly.js` `requireLocal`). The host's own connection is `http://127.0.0.1:<port>`.
+- **`serverId` / `X-OND-Server-Id`:** a random id made once per host (in `config.json`), sent on every campaign-server response and passed through (never invented) by the proxy. Local links remember it as `char.campaignServerId`, so a "campaign not found" from a *different* host never clears a link.
 
 ### Campaigns (multiplayer)
-**Deployment shape:** every player runs their own copy of the app — their own browser *and* their own Express server — and all those servers point at **one shared MongoDB**. There is no central OND server and no login; a player is whoever their `ond-player-name` says they are. Anything "live" is therefore a document in MongoDB that every client polls (`GET /api/campaigns/:id/live`, every 3 s), and several servers may write the same campaign document in the same second.
+**Deployment shape:** every player runs their own copy of the app — their own browser *and* their own Express server. The campaigns live on one player's campaign server (above); every player's server forwards campaign requests to it. There is no login beyond the server's password; a player is whoever their `ond-player-name` says they are. Anything "live" is polled (`GET /api/campaigns/:id/live`, every 3 s), and several players may change the same campaign in the same second — the host's store serialises them.
 
-**Sharing a character is one-way, local → campaign.** `utils/campaign.js` `buildShare(char, homebrew)` builds the copy: the character without its portrait (sent once, separately) and without the free-text `notes`, a small `summary` for lists, and the homebrew items/spells the character uses. It is uploaded (`PUT /api/campaigns/:id/sheets` → a `CampaignSheet` document) when the player links the character, by `useCampaignShare` while they have the sheet open (2 s after each change), and by the campaign page when their local copy is newer. Nothing is ever read back into a character — the copy cannot change it, and neither can the people looking at it.
+**Sharing a character is one-way, local → campaign.** `utils/campaign.js` `buildShare(char, homebrew)` builds the copy: the character without its portrait (sent once, separately) and without the free-text `notes`, a small `summary` for lists, and the homebrew items/spells the character uses. It is uploaded (`PUT /api/campaigns/:id/sheets` → a shared-sheet record on the campaign server) when the player links the character, by `useCampaignShare` while they have the sheet open (2 s after each change), and by the campaign page when their local copy is newer. Nothing is ever read back into a character — the copy cannot change it, and neither can the people looking at it.
 
 **Viewing one:** `/campaigns/:id/sheet/:sheetId` → `SharedSheet.jsx` → the ordinary `CharacterSheet` with a `shared` prop. `useCharacter` then returns the copy and no-op mutators, the view runs under a `shared-<sheetId>` id so nothing keyed by id touches a real character, and the owner's homebrew is supplied through an in-memory overlay (`setSharedHomebrew`).
 
-**Initiative:** an `encounter` sub-document on the campaign. The rules are pure functions in `server/initiative.js`; the routes load → change → save with a retry on Mongoose's `VersionError` (`mutateCampaign`). The character sheet posts its Initiative roll to the tracker and shows the turn order (`CampaignTurnBar`).
+**Initiative:** an `encounter` object on the campaign. The rules are pure functions in `server/initiative.js`; the routes change it through the store's lock (`store.mutate`), and every combatant gets an `_id` (`withId`) because whose turn it is is a combatant id. The character sheet posts its Initiative roll to the tracker and shows the turn order (`CampaignTurnBar`).
 
-The link itself lives in two places that the campaign page keeps in step: `players[].characterId` on the campaign, and `campaignId` on the local character (which is what makes the sheet post rolls, share itself and show the turn bar).
+The link itself lives in two places that the campaign page keeps in step: `players[].characterId` on the campaign, and `campaignId` (+ `campaignServerId`) on the local character (which is what makes the sheet post rolls, share itself and show the turn bar).
 
 ## Versioning
 - Version is defined in `client/src/version.js` as `export const VERSION = 'vX.Y.Z'`
@@ -92,8 +96,8 @@ The link itself lives in two places that the campaign page keeps in step: `playe
 - When bumping version: update both `version.js` and add a new section to `CHANGELOG.md`
 
 ## Key Design Decisions
-- **Local-first**: App works fully offline, database is optional
-- **No authentication**: Designed for local/trusted network use
+- **Local-first**: App works fully offline; campaigns need a campaign server (one player hosts it)
+- **No accounts; the campaign server is protected by one password**: the rest of the app is designed for local use (the campaign proxy and host controls are this-computer-only)
 - **Widget-based layout**: Character sheet sections are draggable/reorderable
 - **Subclass data is ruleset-keyed, and legacy picks are preserved**: every subclass read goes through `client/src/utils/subclassData.js` (`getSubclasses`, `getSubclassFeatures`, `getSubclassSpells`, `thirdCasterSpellInfo`, …), which serves the untouched 2014 data (`CLASSES`, `SUBCLASS_FEATURES`) or the 2024 tables (`SUBCLASSES_2024`, `SUBCLASS_FEATURES_2024`, `subclassSpells.js`). A subclass from the other ruleset is never rewritten when the ruleset changes — it keeps its own edition's features, choices and spells and is labelled "(2014 rules)" / "(2024 rules)". Subclass spells are derived at render (never stored in `preparedSpells`); Draconic HP is applied on events
 - **3D dice**: All rolls use Three.js physics-based dice for visual feedback

@@ -1,29 +1,69 @@
-// Network side of campaigns: sharing a character and driving the initiative tracker.
-// The payloads and rules are pure and tested in utils/campaign.js / server/initiative.js; this
-// file only talks to the server. Nothing here throws — every call answers
-// { ok, status, data, error } so callers can show a message instead of crashing.
+// Network side of campaigns: sharing a character, driving the initiative tracker, and the
+// campaign-server connection (host / join). Every campaign request goes to this player's own
+// server, which forwards it to the campaign server (server/campaignProxy.js).
+// The payloads and rules are pure and tested in utils/campaign.js, utils/campaignServer.js and
+// server/initiative.js; this file only talks to the server. Nothing here throws — every call
+// answers { ok, status, data, error, code, serverId, json } so callers can show a message instead
+// of crashing:
+//   code     — the `code` from an error body ('refused', 'bad-password', 'campaign-not-found' …),
+//              'own-server-down' when this player's own server did not answer at all (fetch
+//              threw, or Vite's proxy gave its empty 500 for a dead :3001 — ownServerDownReply)
+//   serverId — the campaign server's X-OND-Server-Id header ('' when the answer did not come from
+//              a campaign server: the proxy never invents it)
+//   json     — the body parsed as JSON (an old server answers unknown paths with index.html)
 import { buildShare } from './campaign';
 import { readHomebrew } from './homebrew';
+import { ownServerDownReply } from './campaignServer';
+
+const OWN_SERVER_DOWN = 'Could not reach your own OND server. Is the app still running?';
 
 export const getPlayerName = () => {
   try { return (localStorage.getItem('ond-player-name') || '').trim(); } catch { return ''; }
 };
 
-export async function campaignRequest(method, path, body) {
+async function jsonRequest(method, url, body) {
   try {
-    const res = await fetch(`/api/campaigns/${path}`, {
+    const res = await fetch(url, {
       method,
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     let data = null;
-    try { data = await res.json(); } catch { /* non-JSON body */ }
-    if (!res.ok) return { ok: false, status: res.status, data, error: data?.error || `The server responded with ${res.status}.` };
-    return { ok: true, status: res.status, data, error: '' };
+    let json = false;
+    let text = '';
+    try { text = await res.text(); } catch { /* body unreadable */ }
+    try { data = JSON.parse(text); json = true; } catch { /* non-JSON body */ }
+    if (ownServerDownReply({ status: res.status, json, contentType: res.headers.get('Content-Type'), text })) {
+      return { ok: false, status: 0, data: null, error: OWN_SERVER_DOWN, code: 'own-server-down', serverId: '', json: false };
+    }
+    const code = (data && typeof data === 'object' && typeof data.code === 'string') ? data.code : '';
+    const serverId = res.headers.get('X-OND-Server-Id') || '';
+    if (!res.ok) return { ok: false, status: res.status, data, error: data?.error || `The server responded with ${res.status}.`, code, serverId, json };
+    return { ok: true, status: res.status, data, error: '', code, serverId, json };
   } catch {
-    return { ok: false, status: 0, data: null, error: 'Could not reach the server.' };
+    return { ok: false, status: 0, data: null, error: OWN_SERVER_DOWN, code: 'own-server-down', serverId: '', json: false };
   }
 }
+
+export const campaignRequest = (method, path, body) => jsonRequest(method, `/api/campaigns/${path}`, body);
+
+/** Running the campaign server on this computer (loopback-only endpoints on the own server). */
+export const campaignHostApi = {
+  status: () => jsonRequest('GET', '/api/campaign-host'),
+  start: (body) => jsonRequest('POST', '/api/campaign-host/start', body),
+  stop: () => jsonRequest('POST', '/api/campaign-host/stop', {}),
+  /** Contacts an outside service — call only when the user presses "Show public IP". */
+  publicIp: () => jsonRequest('GET', '/api/campaign-host/public-ip'),
+};
+
+/** Which campaign server this computer talks to. `check` tests without saving (Join's Test). */
+export const campaignConnectionApi = {
+  get: () => jsonRequest('GET', '/api/campaign-connection'),
+  connect: ({ url, password }) => jsonRequest('PUT', '/api/campaign-connection', { url, password }),
+  check: ({ url, password }) => jsonRequest('PUT', '/api/campaign-connection', { url, password, dryRun: true }),
+  test: () => jsonRequest('POST', '/api/campaign-connection/test', {}),
+  disconnect: () => jsonRequest('DELETE', '/api/campaign-connection'),
+};
 
 /**
  * Upload (or refresh) the read-only copy of `char` that the campaign shows to the party.

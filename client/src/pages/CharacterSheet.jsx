@@ -379,7 +379,6 @@ export default function CharacterSheet({ shared = null }) {
   const [showInvBrowser, setShowInvBrowser] = useState(false);
   const [expandedChoices, setExpandedChoices] = useState({});
   const equipCache = useRef({});
-  const [useLocalData, setUseLocalData] = useState(() => localStorage.getItem('ond-data-source') !== 'db');
 
   // ── Ammunition helpers (shared by weapon attacks + item panel; handle homebrew) ──
   const isAmmoName = (name) => {
@@ -3779,7 +3778,7 @@ export default function CharacterSheet({ shared = null }) {
           </div>
         )}
         {!readOnly && char.campaignId && (
-          <CampaignTurnBar campaignId={char.campaignId} kick={turnBarKick} diceRolling={diceRolling}
+          <CampaignTurnBar campaignId={char.campaignId} campaignServerId={char.campaignServerId} kick={turnBarKick} diceRolling={diceRolling}
             onRoll={() => doRollWithResult('Initiative', `1d20${initiative >= 0 ? '+' : ''}${initiative}`)} />
         )}
       </div>

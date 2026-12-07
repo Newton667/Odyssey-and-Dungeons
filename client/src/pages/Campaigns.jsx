@@ -1,5 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { VERSION } from '../version';
+import { campaignRequest, campaignConnectionApi, campaignHostApi } from '../utils/campaignApi';
+import { campaignsPageView, isConnectionProblem } from '../utils/campaignServer';
+import { HostPanel, JoinPanel, ConnectionBar } from '../components/CampaignServerPanel';
 
 const STATUS_COLORS = {
   active: { bg: '#0f2a1a', border: '#2a6040', text: '#60d090' },
@@ -18,21 +22,39 @@ export default function Campaigns() {
   const [joinError, setJoinError] = useState('');
   const [createError, setCreateError] = useState('');
   const [listError, setListError] = useState('');
+  const [listProblem, setListProblem] = useState(false); // the list failed because of the connection
+  // Which campaign server this computer uses, and the host controls (both loopback-only).
+  const [conn, setConn] = useState(null);
+  const [host, setHost] = useState(null);
+  const [view, setView] = useState('loading');
 
-  useEffect(() => {
-    fetch('/api/campaigns')
-      .then(async r => {
-        let data = null;
-        try { data = await r.json(); } catch { /* non-JSON body */ }
-        if (!r.ok) {
-          setListError(data?.error || `Could not load campaigns (server responded with ${r.status}).`);
-          return;
-        }
-        setCampaigns(Array.isArray(data) ? data : []);
-      })
-      .catch(() => setListError('Could not reach the server to load campaigns.'))
-      .finally(() => setLoading(false));
+  const loadList = useCallback(async () => {
+    setListError('');
+    setListProblem(false);
+    const r = await campaignRequest('GET', '');
+    if (!r.ok) {
+      // Never leave another server's campaigns on screen under this error (after "Change server").
+      setCampaigns([]);
+      setListError(r.error);
+      setListProblem(isConnectionProblem(r));
+      return;
+    }
+    setCampaigns(Array.isArray(r.data) ? r.data : []);
   }, []);
+
+  // The connection and the host status decide what the page shows (campaignsPageView):
+  // the restart hint, the host/join panels, or the campaign list.
+  const reload = useCallback(async () => {
+    const [c, h] = await Promise.all([campaignConnectionApi.get(), campaignHostApi.status()]);
+    setConn(c);
+    setHost(h);
+    const v = campaignsPageView({ conn: c, hostStatus: h, version: VERSION });
+    setView(v);
+    if (v === 'list') await loadList();
+    setLoading(false);
+  }, [loadList]);
+
+  useEffect(() => { reload(); }, [reload]);
 
   // The server stores the name it is sent; the browser must remember the SAME string, or
   // CampaignView never matches this player (and the Link Character button never shows).
@@ -46,26 +68,17 @@ export default function Campaigns() {
     const dmName = form.dmName.trim() || dmNameFallback;
     if (!name) { setCreateError('Enter a campaign name.'); return; }
     if (!dmName) { setCreateError('Enter a DM name — it is also your player name in this campaign.'); return; }
-    try {
-      const res = await fetch('/api/campaigns', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, name, dmName, players: [{ playerName: dmName, role: 'dm' }] }),
-      });
-      let data = null;
-      try { data = await res.json(); } catch { /* non-JSON body */ }
-      if (!res.ok || !data) {
-        setCreateError(data?.error || `Could not create the campaign (server responded with ${res.status}).`);
-        return;
-      }
-      setCampaigns(prev => [...prev, data]);
-      setCreating(false);
-      setForm({ name: '', setting: '', dmName: '', description: '' });
-      localStorage.setItem('ond-player-name', dmName);
-      setJoinName(dmName);
-    } catch {
-      setCreateError('Could not reach the server to create the campaign.');
+    const r = await campaignRequest('POST', '', { ...form, name, dmName, players: [{ playerName: dmName, role: 'dm' }] });
+    if (!r.ok || !r.data) {
+      setCreateError(r.error || 'Could not create the campaign.');
+      return;
     }
+    const data = r.data;
+    setCampaigns(prev => [...prev, data]);
+    setCreating(false);
+    setForm({ name: '', setting: '', dmName: '', description: '' });
+    localStorage.setItem('ond-player-name', dmName);
+    setJoinName(dmName);
   };
 
   const joinCampaign = async (e) => {
@@ -75,34 +88,86 @@ export default function Campaigns() {
     const code = joinCode.trim();
     if (!code || !playerName) { setJoinError('Enter your name and the join code.'); return; }
     localStorage.setItem('ond-player-name', playerName);
-    try {
-      const res = await fetch('/api/campaigns/join', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ joinCode: code, playerName }),
+    const r = await campaignRequest('POST', 'join', { joinCode: code, playerName });
+    if (r.ok && r.data) {
+      const data = r.data;
+      // Add to list if not already there
+      setCampaigns(prev => {
+        if (prev.find(c => c._id === data._id)) return prev.map(c => c._id === data._id ? data : c);
+        return [...prev, data];
       });
-      let data = null;
-      try { data = await res.json(); } catch { /* non-JSON body */ }
-      if (res.ok && data) {
-        // Add to list if not already there
-        setCampaigns(prev => {
-          if (prev.find(c => c._id === data._id)) return prev.map(c => c._id === data._id ? data : c);
-          return [...prev, data];
-        });
-        setJoining(false);
-        setJoinCode('');
-      } else {
-        setJoinError(data?.error || `Failed to join (server responded with ${res.status}).`);
-      }
-    } catch {
-      setJoinError('Could not reach the server to join the campaign.');
+      setJoining(false);
+      setJoinCode('');
+    } else {
+      setJoinError(r.error || 'Failed to join.');
     }
   };
 
   if (loading) return <div className="page">Loading...</div>;
 
+  const hostData = host?.ok ? host.data : null;
+  const connData = conn?.ok ? conn.data : null;
+
+  if (view === 'restart') {
+    return (
+      <div className="page">
+        <h2 style={{ fontSize: '28px', marginBottom: '12px' }}>Campaigns</h2>
+        <div className="card" style={{ fontSize: '14px' }}>
+          This page and the running OND server are different versions (the update replaced the files, but the server keeps
+          its old code until the app restarts). Close OND and start it again to use campaigns.
+        </div>
+      </div>
+    );
+  }
+  if (view === 'own-server-down' || view === 'not-local') {
+    return (
+      <div className="page">
+        <h2 style={{ fontSize: '28px', marginBottom: '12px' }}>Campaigns</h2>
+        <div className="card" style={{ fontSize: '14px' }}>
+          {view === 'own-server-down'
+            ? 'Could not reach your own OND server. Is the app still running?'
+            : 'Campaigns work only on the computer that runs OND. Open OND on that computer (http://localhost:…) to host or join a campaign server.'}
+        </div>
+      </div>
+    );
+  }
+  if (view === 'panels') {
+    const rejected = !!(connData?.configured && connData?.rejected);
+    return (
+      <div className="page">
+        <div className="page-header">
+          <h2 style={{ fontSize: '28px' }}>Campaigns</h2>
+        </div>
+        {rejected && (
+          <div className="card" style={{ marginBottom: '16px', fontSize: '14px', color: '#f0b060' }}>
+            The host changed the password, so {connData.url} refused it. Enter the new password under Join a campaign server.
+          </div>
+        )}
+        <p style={{ fontSize: '14px', color: 'var(--text-dim)', marginBottom: '16px' }}>
+          Campaigns live on one player&apos;s computer (usually the DM&apos;s). Host the campaign server here, or join a friend&apos;s.
+        </p>
+        <HostPanel host={hostData} onChange={reload} />
+        <JoinPanel savedUrl={connData?.url || ''} rejected={rejected} onConnected={reload} />
+      </div>
+    );
+  }
+
+  // Connected. The host's own connection points at 127.0.0.1:<its port>; when that server is
+  // stopped, show the host controls instead of the bar so it can be started (or a new password set).
+  const ownServerStopped = !!hostData && !hostData.running && connData?.url === `http://127.0.0.1:${hostData.port}`;
+
   return (
     <div className="page">
+      {ownServerStopped ? (
+        <>
+          <HostPanel host={hostData} onChange={reload} connected />
+          <div style={{ marginTop: '-12px', marginBottom: '16px', fontSize: '13px' }}>
+            <button className="btn btn-ghost" style={{ fontSize: '12px', padding: '5px 12px' }} onClick={() => setView('panels')}>Join another server instead</button>
+          </div>
+        </>
+      ) : (
+        <ConnectionBar url={connData?.url || ''} host={hostData} onChange={reload} />
+      )}
       <div className="page-header">
         <h2 style={{ fontSize: '28px' }}>Campaigns</h2>
         <div style={{ display: 'flex', gap: '8px' }}>
@@ -159,7 +224,16 @@ export default function Campaigns() {
       )}
 
       {listError && (
-        <div style={{ color: '#f87171', fontSize: '13px', marginBottom: '16px' }}>{listError}</div>
+        <div style={{ color: '#f87171', fontSize: '13px', marginBottom: '16px' }}>
+          {listError}
+          {listProblem && (
+            <>
+              {' '}
+              <button className="btn btn-ghost" style={{ fontSize: '12px', padding: '3px 10px', marginLeft: '6px' }} onClick={() => setView('panels')}>Change server</button>
+              <button className="btn btn-ghost" style={{ fontSize: '12px', padding: '3px 10px', marginLeft: '6px' }} onClick={loadList}>Retry</button>
+            </>
+          )}
+        </div>
       )}
 
       {campaigns.length === 0 ? (

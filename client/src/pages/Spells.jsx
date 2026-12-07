@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { useDice } from '../context/DiceContext';
 import { queryLocalSpells } from '../data/localDataService';
 import {
@@ -69,7 +69,6 @@ export default function Spells() {
   const [filter, setFilter] = useState({ level: '', school: '', search: '', cls: '' });
   const [showHomebrew, setShowHomebrew] = useState(false);
   const [homebrewSpells, setHomebrewSpells] = useState([]);
-  const [useLocal, setUseLocal] = useState(() => localStorage.getItem('ond-data-source') !== 'db');
   const [creating, setCreating] = useState(false);
   const [expanded, setExpanded] = useState(null);
   const [charLevel, setCharLevel] = useState(1);
@@ -77,52 +76,13 @@ export default function Spells() {
   const [rollResults, setRollResults] = useState({});
   const [form, setForm] = useState({ ...EMPTY_SPELL_FORM });
   const [createError, setCreateError] = useState('');
-  // DB mode: each load() supersedes the previous one. Without this, a slow response to
-  // an earlier keystroke could land after a newer one and overwrite the list with stale
-  // results. The id marks the current request; the controller cancels the old fetch.
-  const requestIdRef = useRef(0);
-  const controllerRef = useRef(null);
 
+  // The built-in spells (client/src/data) plus this browser's homebrew.
   const load = useCallback(() => {
-    const reqId = ++requestIdRef.current;
-    if (controllerRef.current) { controllerRef.current.abort(); controllerRef.current = null; }
     setLoading(true);
-    if (useLocal) {
-      const data = queryLocalSpells({ level: filter.level !== '' ? Number(filter.level) : undefined, school: filter.school, search: filter.search, cls: filter.cls });
-      setSpells(data);
-      setLoading(false);
-    } else {
-      const params = new URLSearchParams();
-      if (filter.level !== '') params.set('level', filter.level);
-      if (filter.school) params.set('school', filter.school);
-      if (filter.search) params.set('search', filter.search);
-      if (filter.cls) params.set('class', filter.cls);
-      const controller = new AbortController();
-      controllerRef.current = controller;
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      fetch(`/api/spells?${params}`, { signal: controller.signal })
-        .then(r => { clearTimeout(timeout); if (!r.ok) throw new Error('Server error'); return r.json(); })
-        .then(data => {
-          if (reqId !== requestIdRef.current) return;   // superseded by a newer load
-          if (!Array.isArray(data)) throw new Error('Bad response');
-          if (data.length === 0 && !filter.search && !filter.school && !filter.cls && filter.level === '') throw new Error('Empty');
-          setSpells(data);
-          setLoading(false);
-        })
-        .catch(() => {
-          clearTimeout(timeout);
-          // A superseded (aborted) request is not a connection failure — no fallback, no alert.
-          // The 5 s timeout also aborts, but its request is still the current one, so it falls through.
-          if (reqId !== requestIdRef.current) return;
-          controllerRef.current = null;
-          const fallback = queryLocalSpells({ level: filter.level !== '' ? Number(filter.level) : undefined, school: filter.school, search: filter.search, cls: filter.cls });
-          setSpells(fallback);
-          setLoading(false);
-          setUseLocal(true);
-          localStorage.setItem('ond-data-source', 'local');
-          alert('Database not connected. Switched to Local mode.\n\nTo use Database mode, add a MongoDB connection string in Settings.');
-        });
-    }
+    const data = queryLocalSpells({ level: filter.level !== '' ? Number(filter.level) : undefined, school: filter.school, search: filter.search, cls: filter.cls });
+    setSpells(data);
+    setLoading(false);
     // Load homebrew spells (normalised on read by utils/homebrew.js)
     let hb = readHomebrew({ type: 'spell' });
     if (filter.search) hb = hb.filter(s => s.name?.toLowerCase().includes(filter.search.toLowerCase()));
@@ -130,65 +90,41 @@ export default function Spells() {
     if (filter.school) hb = hb.filter(s => s.school === filter.school);
     if (filter.cls) hb = hb.filter(s => s.classes?.some(c => c.toLowerCase() === filter.cls.toLowerCase()));
     setHomebrewSpells(hb);
-  }, [filter, useLocal]);
+  }, [filter]);
 
   useEffect(() => { load(); }, [load]);
-  // On unmount, cancel any in-flight DB request and invalidate it, so it can neither
-  // set state nor raise the "Database not connected" alert after the page is gone.
-  useEffect(() => () => {
-    requestIdRef.current++;
-    if (controllerRef.current) controllerRef.current.abort();
-  }, []);
 
   const create = async (e) => {
     e.preventDefault();
     setCreateError('');
 
-    if (useLocal) {
-      // Local mode (the default) has no server to POST to: save it as a homebrew spell,
-      // through the same write path the Homebrewer uses — raw read, prune to the spell
-      // type, upsert, write. Never a normalising read on a write path.
-      const now = new Date().toISOString();
-      const body = {
-        ...form,
-        type: 'spell',
-        // 'cantrip' is a DB-seed sentinel. Homebrew cantrips scale by character level
-        // without it, and validateHomebrew rejects any `scaling` on a level-0 spell, so
-        // storing it would leave a record the Homebrewer can never re-save.
-        scaling: form.scaling === 'cantrip' ? '' : form.scaling,
-        createdBy: localStorage.getItem('ond-player-name') || '',
-        _id: 'hb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
-        createdAt: now,
-        updatedAt: now,
-      };
-      const { ok, errors } = validateHomebrew(body);
-      if (!ok) { setCreateError(Object.values(errors).join(' · ')); return; }
-      const all = upsertHomebrewRecord(readHomebrewRaw(), pruneToType(body), null);
-      if (!writeHomebrew(all)) {
-        setCreateError("Could not save — your browser's storage is full.");
-        return;
-      }
-      setCreating(false);
-      setForm({ ...EMPTY_SPELL_FORM });
-      setShowHomebrew(true);   // the new spell lives in the Homebrew section; make sure it is visible
-      load();
+    // Saved on this browser as a homebrew spell, through the same write path the Homebrewer
+    // uses — raw read, prune to the spell type, upsert, write. Never a normalising read on a
+    // write path.
+    const now = new Date().toISOString();
+    const body = {
+      ...form,
+      type: 'spell',
+      // 'cantrip' is a legacy scaling value the form still offers. Homebrew cantrips scale by
+      // character level without it, and validateHomebrew rejects any `scaling` on a level-0
+      // spell, so storing it would leave a record the Homebrewer can never re-save.
+      scaling: form.scaling === 'cantrip' ? '' : form.scaling,
+      createdBy: localStorage.getItem('ond-player-name') || '',
+      _id: 'hb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const { ok, errors } = validateHomebrew(body);
+    if (!ok) { setCreateError(Object.values(errors).join(' · ')); return; }
+    const all = upsertHomebrewRecord(readHomebrewRaw(), pruneToType(body), null);
+    if (!writeHomebrew(all)) {
+      setCreateError("Could not save — your browser's storage is full.");
       return;
     }
-
-    try {
-      const res = await fetch('/api/spells', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
-      let data = null;
-      try { data = await res.json(); } catch { /* non-JSON body */ }
-      if (!res.ok) {
-        setCreateError(data?.error || `Could not add the spell (server responded with ${res.status}).`);
-        return;
-      }
-      setCreating(false);
-      setForm({ ...EMPTY_SPELL_FORM });
-      load();
-    } catch {
-      setCreateError('Could not reach the server to add the spell.');
-    }
+    setCreating(false);
+    setForm({ ...EMPTY_SPELL_FORM });
+    setShowHomebrew(true);   // the new spell lives in the Homebrew section; make sure it is visible
+    load();
   };
 
   const doRoll = async (spellId, type, diceExpr, spellName) => {
@@ -240,7 +176,7 @@ export default function Spells() {
         </div>
       </div>
 
-      {creating && <SpellForm form={form} setForm={setForm} onSubmit={create} error={createError} useLocal={useLocal} />}
+      {creating && <SpellForm form={form} setForm={setForm} onSubmit={create} error={createError} />}
 
       {/* ── Filters ── */}
       <div style={{
@@ -578,14 +514,12 @@ export default function Spells() {
 }
 
 /* ── Spell create form ── */
-function SpellForm({ form, setForm, onSubmit, error, useLocal }) {
+function SpellForm({ form, setForm, onSubmit, error }) {
   return (
     <form onSubmit={onSubmit} className="card" style={{ marginBottom: '20px' }}>
       <h3 style={{ fontSize: '16px', marginBottom: '4px' }}>New Spell</h3>
       <p style={{ fontSize: '12px', color: 'var(--text-dim)', marginBottom: '14px' }}>
-        {useLocal
-          ? 'Saved on this browser as a homebrew spell — it appears under Homebrew and in the Homebrewer.'
-          : 'Saved to the shared database.'}
+        Saved on this browser as a homebrew spell — it appears under Homebrew and in the Homebrewer.
       </p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '12px', marginBottom: '12px' }}>
         {[

@@ -2,7 +2,7 @@
 //   node --test server/campaignSheets.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { cleanSheetUpload, cleanSummary, parseAvatar, cleanRollAvatar, MAX_SHEET_CHARS, MAX_AVATAR_CHARS } = require('./campaignSheets.js');
+const { cleanSheetUpload, cleanSummary, parseAvatar, cleanRollAvatar, MAX_SHEET_CHARS, MAX_AVATAR_CHARS, UPLOAD_PATH_RE } = require('./campaignSheets.js');
 
 const PNG = 'data:image/png;base64,iVBORw0KGgo=';
 const body = (over = {}) => ({
@@ -29,7 +29,7 @@ test('cleanSheetUpload: the portrait never travels inside the sheet', () => {
   assert.equal(JSON.parse(r.value.sheetJson).avatarUrl, undefined);
 });
 
-test('cleanSheetUpload: keys MongoDB dislikes survive because the sheet is text', () => {
+test('cleanSheetUpload: keys with `.` and `$` survive because the sheet is text', () => {
   const sheet = { name: 'Aria', ammo: { 'Arrows, +1': 20 }, featureUses: { 'Mr. Fluff$': 1, '$x': 2 } };
   const r = cleanSheetUpload(body({ sheet }));
   assert.deepEqual(JSON.parse(r.value.sheetJson), sheet);
@@ -71,8 +71,14 @@ test('cleanSheetUpload: avatar — images and web links are kept, anything else 
   assert.equal(cleanSheetUpload(body({ avatarUrl: 'data:text/html;base64,PGI+' })).value.avatarUrl, '');
   assert.equal(cleanSheetUpload(body({ avatarUrl: 'data:image/svg+xml;base64,PHN2Zz4=' })).value.avatarUrl, '');
   assert.equal(cleanSheetUpload(body({ avatarUrl: PNG + 'A'.repeat(MAX_AVATAR_CHARS) })).value.avatarUrl, '');
-  // a path on the uploader's own machine is passed through for the route to inline
-  assert.equal(cleanSheetUpload(body({ avatarUrl: '/uploads/1-a.png' })).value.avatarUrl, '/uploads/1-a.png');
+  // a path on the uploader's own machine: their own proxy inlines it before it is sent, so the
+  // campaign server never keeps (or serves) such a path
+  assert.equal(cleanSheetUpload(body({ avatarUrl: '/uploads/1-a.png' })).value.avatarUrl, '');
+});
+
+test('UPLOAD_PATH_RE stays exported for the proxy', () => {
+  assert.equal(UPLOAD_PATH_RE.test('/uploads/1-a.png'), true);
+  assert.equal(UPLOAD_PATH_RE.test('/uploads/../x.png'), false);
 });
 
 test('cleanSummary: known fields only, numbers coerced, conditions as short strings', () => {

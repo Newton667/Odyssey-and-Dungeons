@@ -8,15 +8,15 @@ A local-first D&D 5e companion web app: character sheets, a spell/equipment refe
 - **3D physics dice** — every roll uses a Three.js + Cannon-es physics-based dice tray, logged to an in-sheet roll log
 - **Spell & equipment browsers** backed by local JSON data, with filters for level/school/class/category/rarity
 - **Homebrew creator** for custom spells, weapons, armor, items, and ammo, with a visual dice-formula builder and share/import via base64 codes
-- **Campaigns** with join codes, read-only sharing of each player's character sheet, an initiative tracker, session logs, a shared roll log, and party tracking (requires MongoDB)
+- **Campaigns** with join codes, read-only sharing of each player's character sheet, an initiative tracker, session logs, a shared roll log, and party tracking — hosted by one player on their own computer (a password-protected campaign server; friends connect with the host's address)
 - **Themes** — 17 UI presets plus custom color overrides, and separate dice theme customization
 - **Character creation wizard** covering race, class, ability scores (point buy), skills, background, description, equipment, and spells
 
 ## Tech Stack
 
 - **Frontend**: React 18 + Vite + React Router
-- **Backend**: Express.js + Mongoose
-- **Database**: MongoDB Atlas — optional; the app runs fully offline without it
+- **Backend**: Express.js (no database; MongoDB was removed in v1.12.0)
+- **Campaigns**: a campaign server one player hosts from the app — JSON files on the host's computer
 - **3D Dice**: Three.js + cannon-es physics engine
 - **Deployment**: `start.bat` (Windows) / `start.sh` (Linux) launchers with git auto-updates; `scripts/ensure-deps.js` keeps `node_modules` matched to the running platform
 
@@ -65,15 +65,22 @@ Other root scripts:
 
 No `.env` or database setup is required to run the app — see below.
 
-## Offline-First / Optional MongoDB
+## Offline-First
 
 OND works fully offline out of the box:
 
-- **Characters** are stored in `localStorage` and mirrored to `server/data/characters/*.json` when the server is reachable. There is no MongoDB sync for characters.
+- **Characters** are stored in `localStorage` and mirrored to `server/data/characters/*.json` when the server is reachable. They are never uploaded anywhere else.
 - **Equipment and spells** are bundled as static JSON in `client/src/data/` and load without any server or database.
 - **Homebrew content** is saved to `localStorage`.
 
-Configuring a `MONGODB_URI` (via Settings → Database, or `server/.env`) is only needed if you want to serve equipment/spells from a database or use **Campaigns**, which require MongoDB for multiplayer features.
+## Campaigns: host or join a campaign server
+
+Campaigns live on one player's computer (usually the DM's):
+
+1. **Host:** on the Campaigns page, press **Start Campaign Server**, pick a port (3005 by default) and a password. The page shows your network address, your public address (Show public IP) and short router/firewall steps: forward that TCP port on your router to this computer, and allow Node.js through the firewall. Optionally start it automatically when OND starts.
+2. **Join:** friends enter the host's address (`1.2.3.4:3005`) and the password under **Join a campaign server** (Test checks without saving; Connect saves).
+
+Then everything works as before: join codes, shared read-only character sheets, the initiative tracker and the roll log. Every connection problem says why (wrong password, nothing listening, no answer, a mistyped address). The campaigns are saved under `server/data/campaign-server/` on the host. Everyone in the group needs the same OND version. (Before v1.12.0 campaigns used a shared MongoDB database; that was removed in v1.12.0 and a `MONGODB_URI` in `server/.env` is ignored.)
 
 ## Project Structure
 
@@ -88,10 +95,10 @@ OND/
 │       ├── pages/           # Route-level page components
 │       └── utils/           # D&D constants, helpers, class data
 ├── server/                  # Express backend
-│   ├── models/              # Mongoose schemas
+│   ├── campaignServer/      # The campaign server a host runs (store, auth, routes)
 │   ├── routes/              # API route handlers
 │   ├── data/characters/     # Local character JSON files
-│   └── server.js            # Express entry point
+│   └── server.js            # Express entry point (+ the campaign proxy and host controls)
 ├── Docs/                    # Documentation
 ├── scripts/
 │   └── ensure-deps.js       # Platform-aware dependency install
@@ -108,7 +115,7 @@ For deeper reference, see the [`Docs/`](Docs/) folder:
 - [`client-pages.md`](Docs/client-pages.md) — page-by-page feature breakdown
 - [`client-components.md`](Docs/client-components.md) — component props and behavior
 - [`client-context-hooks-utils.md`](Docs/client-context-hooks-utils.md) — context, hooks, and utilities
-- [`server.md`](Docs/server.md) — API endpoints, models, routes, and seed scripts
+- [`server.md`](Docs/server.md) — API endpoints, the campaign server, and routes
 - [`styles-and-theming.md`](Docs/styles-and-theming.md) — CSS variables and theme system
 - [`known-patterns-and-gotchas.md`](Docs/known-patterns-and-gotchas.md) — known bug patterns and coding rules
 - [`start-bat.md`](Docs/start-bat.md) — launcher script reference (Windows and Linux)

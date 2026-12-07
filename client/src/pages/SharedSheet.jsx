@@ -39,7 +39,7 @@ export default function SharedSheet() {
           setData(null);
           setError('This character is not shared with the campaign any more.');
         } else if (!r.ok && !have) {
-          setError(r.status === 503 ? 'Campaigns need the shared database — check Settings → Database.' : r.error);
+          setError(r.error);
         }
         // Any other failure while a copy is on screen: keep showing it and try again.
       }

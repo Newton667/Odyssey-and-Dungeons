@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { encounterApi, getPlayerName } from '../utils/campaignApi';
+import { dropStaleCampaignLink } from '../utils/campaign';
+import { shouldClearCampaignLink } from '../utils/campaignServer';
 
 /**
  * The campaign's initiative order, as a slim bar across the top of a character sheet.
@@ -8,11 +10,14 @@ import { encounterApi, getPlayerName } from '../utils/campaignApi';
  *
  * Props:
  *   campaignId  — the campaign this character is linked to
+ *   campaignServerId — the campaign server that link was made on (char.campaignServerId; '' for
+ *                 an old link). A matching "campaign not found" unlinks the character on this
+ *                 device (dropStaleCampaignLink), which unmounts this bar.
  *   kick        — any value; changing it refreshes immediately (the sheet bumps it after a roll)
  *   onRoll      — roll Initiative on the sheet (the sheet sends the result to the tracker)
  *   diceRolling — disables the roll button while dice are in the air
  */
-export default function CampaignTurnBar({ campaignId, kick, onRoll, diceRolling }) {
+export default function CampaignTurnBar({ campaignId, campaignServerId, kick, onRoll, diceRolling }) {
   const [enc, setEnc] = useState(null);
   const [busy, setBusy] = useState(false);
   // Bumped when End Turn answers, so a poll that was already on its way (carrying the turn from
@@ -34,8 +39,14 @@ export default function CampaignTurnBar({ campaignId, kick, onRoll, diceRolling 
         } else if (r.ok && r.data) {
           setEnc(r.data);
           wait = r.data.active ? 2500 : 8000;
+        } else if (shouldClearCampaignLink({ campaignServerId }, r)) {
+          // The campaign server that owns this link says the campaign is gone: unlink on this
+          // device. The sheet re-renders without campaignId and unmounts this bar.
+          setEnc(null);
+          dropStaleCampaignLink(campaignId);
+          return;
         } else {
-          // No database, or the campaign is gone: nothing to show, and no reason to keep asking fast.
+          // No campaign server, or the campaign is gone: nothing to show, and no reason to keep asking fast.
           setEnc(null);
           wait = 30000;
         }
@@ -44,7 +55,7 @@ export default function CampaignTurnBar({ campaignId, kick, onRoll, diceRolling 
     };
     tick();
     return () => { stopped = true; if (timer) clearTimeout(timer); };
-  }, [campaignId, kick]);
+  }, [campaignId, campaignServerId, kick]);
 
   if (!enc?.active) return null;
 

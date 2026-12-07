@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   effectiveScores, featEffectTotals, jackOfAllTradesBonus, initiativeModifier, passivePerception,
   avatarSignature, buildShare, sharedAvatarSrc, needsReshare, setLocalCampaignLink, timeAgo,
-  findPlayer, quickD20,
+  findPlayer, quickD20, dropStaleCampaignLink, applyStoredCampaignLink, withoutCampaignLink,
 } from './campaign';
 
 const base = (over = {}) => ({
@@ -153,6 +153,28 @@ describe('needsReshare', () => {
   });
 });
 
+describe('setLocalCampaignLink: server ids', () => {
+  const mem = (entries) => {
+    const m = new Map(Object.entries(entries).map(([k, v]) => [k, JSON.stringify(v)]));
+    return { get length() { return m.size; }, key: (i) => [...m.keys()][i], getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), read: (k) => JSON.parse(m.get(k)) };
+  };
+  it('linking to a different campaign without a server id drops the old server id', () => {
+    const st = mem({ 'ond-char-a': { _id: 'a', campaignId: 'old', campaignServerId: 'srvA' } });
+    setLocalCampaignLink(st, 'new', 'a');
+    expect(st.read('ond-char-a').campaignId).toBe('new');
+    expect(st.read('ond-char-a').campaignServerId).toBeUndefined();
+  });
+  it('a new server id replaces the old one; the same campaign keeps its id', () => {
+    const st = mem({ 'ond-char-a': { _id: 'a', campaignId: 'old', campaignServerId: 'srvA' } });
+    setLocalCampaignLink(st, 'new', 'a', null, 'srvB');
+    expect(st.read('ond-char-a').campaignServerId).toBe('srvB');
+    const st2 = mem({ 'ond-char-a': { _id: 'a', campaignId: 'c1', campaignServerId: 'srvA' }, 'ond-char-b': { _id: 'b' } });
+    setLocalCampaignLink(st2, 'c1', 'b');
+    expect(st2.read('ond-char-b').campaignId).toBe('c1');
+    expect(st2.read('ond-char-b').campaignServerId).toBeUndefined();
+  });
+});
+
 describe('setLocalCampaignLink', () => {
   const fakeStorage = (init = {}) => {
     const m = new Map(Object.entries(init));
@@ -198,6 +220,94 @@ describe('setLocalCampaignLink', () => {
     st.setItem('ond-char-bad', '{nope');
     expect(() => setLocalCampaignLink(st, 'camp1', 'a')).not.toThrow();
     expect(JSON.parse(st.getItem('ond-char-a')).campaignId).toBe('camp1');
+  });
+  it('remembers which campaign server the link belongs to', () => {
+    const st = fakeStorage({ 'ond-char-a': JSON.stringify({ _id: 'a' }) });
+    setLocalCampaignLink(st, 'camp1', 'a', undefined, 'S1');
+    const a = st.dump()['ond-char-a'];
+    expect(a.campaignId).toBe('camp1');
+    expect(a.campaignServerId).toBe('S1');
+  });
+  it('rewrites a link whose server id is missing or different', () => {
+    const st = fakeStorage({ 'ond-char-a': JSON.stringify({ _id: 'a', campaignId: 'camp1' }) });
+    setLocalCampaignLink(st, 'camp1', 'a', undefined, 'S1');
+    expect(st.dump()['ond-char-a'].campaignServerId).toBe('S1');
+  });
+  it('clearing removes both fields', () => {
+    const st = fakeStorage({
+      'ond-char-a': JSON.stringify({ _id: 'a' }),
+      'ond-char-b': JSON.stringify({ _id: 'b', campaignId: 'camp1', campaignServerId: 'S1' }),
+    });
+    setLocalCampaignLink(st, 'camp1', 'a', undefined, 'S1');
+    const b = st.dump()['ond-char-b'];
+    expect('campaignId' in b).toBe(false);
+    expect('campaignServerId' in b).toBe(false);
+    setLocalCampaignLink(st, 'camp1', '');
+    const a = st.dump()['ond-char-a'];
+    expect('campaignId' in a).toBe(false);
+    expect('campaignServerId' in a).toBe(false);
+  });
+  it('the 4-argument form writes no server id', () => {
+    const st = fakeStorage({ 'ond-char-a': JSON.stringify({ _id: 'a' }) });
+    setLocalCampaignLink(st, 'camp1', 'a');
+    const c = st.dump()['ond-char-a'];
+    expect(c.campaignId).toBe('camp1');
+    expect('campaignServerId' in c).toBe(false);
+  });
+  it('the fallback character also gets the server id', () => {
+    const st = fakeStorage({});
+    setLocalCampaignLink(st, 'camp1', 'srv-1', { _id: 'srv-1', name: 'Bob' }, 'S1');
+    expect(st.dump()['ond-char-srv-1']).toEqual({ _id: 'srv-1', name: 'Bob', campaignId: 'camp1', campaignServerId: 'S1' });
+  });
+});
+
+describe('dropStaleCampaignLink', () => {
+  it('clears the link everywhere and tells the open sheet in this tab', () => {
+    const m = new Map([['ond-char-a', JSON.stringify({ _id: 'a', campaignId: 'camp1', campaignServerId: 'S1' })]]);
+    const st = {
+      get length() { return m.size; },
+      key: (i) => [...m.keys()][i] ?? null,
+      getItem: (k) => (m.has(k) ? m.get(k) : null),
+      setItem: (k, v) => { m.set(k, String(v)); },
+    };
+    const target = new EventTarget();
+    const seen = [];
+    target.addEventListener('ond-campaign-link-cleared', (e) => seen.push(e.detail));
+    dropStaleCampaignLink('camp1', { storage: st, target });
+    const a = JSON.parse(m.get('ond-char-a'));
+    expect('campaignId' in a).toBe(false);
+    expect('campaignServerId' in a).toBe(false);
+    expect(seen).toEqual([{ campaignId: 'camp1' }]);
+  });
+});
+
+describe('applyStoredCampaignLink', () => {
+  it('keeps the same object when nothing about the link changed', () => {
+    const prev = { _id: 'a', hp: 5, campaignId: 'C', campaignServerId: 'S1' };
+    expect(applyStoredCampaignLink(prev, { campaignId: 'C', campaignServerId: 'S1', hp: 1 })).toBe(prev);
+  });
+  it('takes a changed server id even when the campaign id is the same', () => {
+    const prev = { _id: 'a', hp: 5, campaignId: 'C', campaignServerId: 'S1' };
+    const next = applyStoredCampaignLink(prev, { campaignId: 'C', campaignServerId: 'S2' });
+    expect(next).not.toBe(prev);
+    expect(next).toEqual({ _id: 'a', hp: 5, campaignId: 'C', campaignServerId: 'S2' });
+  });
+  it('removes the fields the stored copy no longer has', () => {
+    const prev = { _id: 'a', campaignId: 'C', campaignServerId: 'S1' };
+    const noServer = applyStoredCampaignLink(prev, { campaignId: 'C' });
+    expect(noServer).toEqual({ _id: 'a', campaignId: 'C' });
+    expect('campaignServerId' in noServer).toBe(false);
+    expect(applyStoredCampaignLink(prev, {})).toEqual({ _id: 'a' });
+    expect(applyStoredCampaignLink(null, { campaignId: 'C' })).toBeNull();
+  });
+});
+
+describe('withoutCampaignLink', () => {
+  it('drops the link only for that campaign', () => {
+    const prev = { _id: 'a', campaignId: 'C', campaignServerId: 'S1', hp: 5 };
+    expect(withoutCampaignLink(prev, 'C')).toEqual({ _id: 'a', hp: 5 });
+    expect(withoutCampaignLink(prev, 'D')).toBe(prev);
+    expect(withoutCampaignLink(null, 'C')).toBeNull();
   });
 });
 

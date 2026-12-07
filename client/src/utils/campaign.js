@@ -141,14 +141,23 @@ export function needsReshare(char, shared) {
  * Record on this device which character is in `campaignId` (the sheet reads `char.campaignId` to
  * post rolls, share itself and show the turn order). Clears the mark from every other character;
  * `characterId` '' only clears. `fallbackChar` is stored when this browser has no copy yet.
+ * `serverId` (optional) is the campaign server the link belongs to (`campaignServerId`), so a
+ * "campaign not found" from a different host never clears it. Clearing removes both fields.
  * Not an edit: `updatedAt` is left alone so list order and the backup policy are unaffected.
  */
-export function setLocalCampaignLink(storage, campaignId, characterId, fallbackChar) {
+export function setLocalCampaignLink(storage, campaignId, characterId, fallbackChar, serverId = '') {
   const keys = [];
   for (let i = 0; i < storage.length; i++) {
     const k = storage.key(i);
     if (k && k.startsWith(CHAR_PREFIX) && k !== CHAR_INDEX_KEY) keys.push(k);
   }
+  // A server id belongs to the link it was saved with: when the campaign changes and no new id
+  // is known, the old one must go, or a 404 from that old server could clear the new link.
+  const linked = (c) => {
+    const { campaignServerId: oldServer, ...rest } = c;
+    const keep = serverId || (c.campaignId === campaignId ? oldServer : '');
+    return { ...rest, campaignId, ...(keep ? { campaignServerId: keep } : {}) };
+  };
   let found = false;
   for (const k of keys) {
     let c = null;
@@ -156,16 +165,50 @@ export function setLocalCampaignLink(storage, campaignId, characterId, fallbackC
     if (!c || typeof c !== 'object' || Array.isArray(c) || !c._id) continue;
     const isTarget = !!characterId && c._id === characterId;
     if (isTarget) found = true;
-    if (isTarget && c.campaignId !== campaignId) {
-      try { storage.setItem(k, JSON.stringify({ ...c, campaignId })); } catch { /* quota */ }
+    if (isTarget && (c.campaignId !== campaignId || (serverId && c.campaignServerId !== serverId))) {
+      try { storage.setItem(k, JSON.stringify(linked(c))); } catch { /* quota */ }
     } else if (!isTarget && c.campaignId === campaignId) {
-      const { campaignId: _old, ...rest } = c;
-      try { storage.setItem(k, JSON.stringify(rest)); } catch { /* quota */ }
+      try { storage.setItem(k, JSON.stringify(withoutCampaignLink(c, campaignId))); } catch { /* quota */ }
     }
   }
   if (characterId && !found && fallbackChar && fallbackChar._id === characterId) {
-    try { storage.setItem(`${CHAR_PREFIX}${characterId}`, JSON.stringify({ ...fallbackChar, campaignId })); } catch { /* quota */ }
+    try { storage.setItem(`${CHAR_PREFIX}${characterId}`, JSON.stringify(linked(fallbackChar))); } catch { /* quota */ }
   }
+}
+
+/** `prev` without its link to `campaignId` (both fields); the same object when not linked there. */
+export function withoutCampaignLink(prev, campaignId) {
+  if (!prev || prev.campaignId !== campaignId) return prev;
+  const { campaignId: _id, campaignServerId: _sid, ...rest } = prev;
+  return rest;
+}
+
+/**
+ * The open sheet adopts the link fields of the stored copy (written by the campaign page, maybe in
+ * another tab). The same object when both `campaignId` and `campaignServerId` already match.
+ */
+export function applyStoredCampaignLink(prev, stored) {
+  if (!prev) return prev;
+  const s = stored && typeof stored === 'object' ? stored : {};
+  if (prev.campaignId === s.campaignId && prev.campaignServerId === s.campaignServerId) return prev;
+  const { campaignId: _id, campaignServerId: _sid, ...rest } = prev;
+  return {
+    ...rest,
+    ...(s.campaignId ? { campaignId: s.campaignId } : {}),
+    ...(s.campaignId && s.campaignServerId ? { campaignServerId: s.campaignServerId } : {}),
+  };
+}
+
+/**
+ * The campaign server says `campaignId` does not exist: unlink it on this device and tell an open
+ * sheet in THIS tab (the `storage` event only fires in other tabs), or its next save would write
+ * the link back.
+ */
+export function dropStaleCampaignLink(campaignId, { storage = globalThis.localStorage, target = globalThis.window } = {}) {
+  setLocalCampaignLink(storage, campaignId, '');
+  try {
+    target?.dispatchEvent(new CustomEvent('ond-campaign-link-cleared', { detail: { campaignId } }));
+  } catch { /* no window (tests) */ }
 }
 
 // ─── Small display helpers ───────────────────────────────────────────────────

@@ -58,15 +58,17 @@ Each force level adjusts: linear damping, angular damping, restitution (bouncine
 
 ## Hooks
 
-### useCampaignShare.js (~45 lines)
-`useCampaignShare(char, enabled)` — while a character linked to a campaign (`char.campaignId`) is open on its owner's sheet, uploads a fresh read-only copy 2 s after each change (`shareCharacter`), and flushes a pending upload on unmount so the last change is not lost. One-way; never reads anything back. It sends a **refresh**, never a link, so it cannot re-create a share the player removed. Stops for the rest of the page's life once the campaign answers 404/403/409 (gone, not a member, or this is no longer the linked character); a pending upload is dropped when the character loses its `campaignId`. The sheet calls it with `enabled = !readOnly`.
+### useCampaignShare.js (~55 lines)
+`useCampaignShare(char, enabled)` — while a character linked to a campaign (`char.campaignId`) is open on its owner's sheet, uploads a fresh read-only copy 2 s after each change (`shareCharacter`), and flushes a pending upload on unmount so the last change is not lost. One-way; never reads anything back. It sends a **refresh**, never a link, so it cannot re-create a share the player removed. Stops for the rest of the page's life once the campaign answers 404/403/409 (gone, not a member, or this is no longer the linked character); a pending upload is dropped when the character loses its `campaignId`. **Stale link:** before that, when `shouldClearCampaignLink(char, r)` holds (404 `campaign-not-found` with an upstream server id that matches the character's `campaignServerId`, or the character has none — a link made before v1.12.0, when campaigns lived in MongoDB Atlas, removed in v1.12.0), it calls `dropStaleCampaignLink(char.campaignId)`. The sheet calls it with `enabled = !readOnly`, so a shared sheet never clears anything.
 
 ### useCharacterSync.js (~310 lines)
 Local-first character data management.
 
 **Read-only mode:** `useCharacter(id, { sharedChar })` — for a sheet opened from a campaign. Returns `sharedChar` as `char` and no-op `setChar`/`updateField`/`updateHp`/`forceSync`; the load effect does not run, so localStorage and the server are never touched.
 
-**Cross-tab campaign link:** a `storage` listener adopts **only** `campaignId` when another tab changes the stored character (the campaign page links/unlinks from outside the sheet). Without it, an open sheet's next save wrote its older copy back and undid the link.
+**Cross-tab campaign link:** a `storage` listener adopts **only** the link fields — `campaignId` and `campaignServerId`, via `applyStoredCampaignLink(prev, stored)`, which keeps `prev` only when **both** match — when another tab changes the stored character (the campaign page links/unlinks from outside the sheet). Without it, an open sheet's next save wrote its older copy back and undid the link.
+
+**Same-tab link clearing:** a second listener, for the `ond-campaign-link-cleared` window event that `dropStaleCampaignLink` fires, drops the link from memory (`withoutCampaignLink(prev, campaignId)`) — the `storage` event never fires in the tab that wrote, and the sheet's next `updateChar`/`updateHp` would otherwise write the link back. No `writeLocal`, no `updatedAt` bump (the storage write already happened). Both listeners are skipped for a shared sheet.
 
 **`deleteCharacter`** also asks the campaign to drop the character's shared copy (`POST /api/campaigns/:id/unlink` with its `characterId`, best effort — a no-op if a different character is linked by now) when the character had a `campaignId`.
 
@@ -74,10 +76,17 @@ Local-first character data management.
 ```js
 const { char, loading, syncing, syncError, setChar, updateField, updateHp, forceSync } = useCharacter(id, { syncEnabled: false });
 ```
-> **In the shipped app `syncEnabled` is `false`.** The only call site is `CharacterSheet.jsx` (~line 79), which passes `{ syncEnabled: false }` — characters are local-only (the sync toggle was removed in v1.1.0). The debounced server-sync flow below is retained plumbing that does not run. `updateHp()` still fires `PATCH /api/characters/:id/hp` unconditionally (it never checks `syncEnabled`) — that is **deliberate**: `CampaignView` reads player HP from the server, and the load policy below makes the resulting `updatedAt` bump harmless.
+> **In the shipped app `syncEnabled` is `false`.** The only call site is `CharacterSheet.jsx` (~line 79), which passes `{ syncEnabled: false }` — characters are local-only (the sync toggle was removed in v1.1.0). The debounced server-sync flow below is retained plumbing that does not run. `updateHp()` still fires `PATCH /api/characters/:id/hp` unconditionally (it never checks `syncEnabled`) — that is **deliberate**: it keeps the local backup file's HP current, and the load policy below makes the resulting `updatedAt` bump harmless. (Campaigns see HP through the shared copy, not this.)
 
 **Load-and-merge policy (localStorage is authoritative):**
 The hook decides via `resolveLoadAction(local, server)` in `utils/charSync.js`, and `useCharacterList`'s server-merge loop uses the same function.
+
+Also in `utils/charSync.js`:
+- `newerStoredCopy(prev, stored)`: the hook's `storage` listener adopts another tab's copy whole when it is the same `_id` with a newer `updatedAt`; otherwise only the campaign link fields are taken (`applyStoredCampaignLink`).
+- `mergeEditorForm(base, form, latest)`: the editor's three-way Save merge. Fields the user changed keep the form value; the rest come from the copy stored now.
+- `unsavedLevelWarning(saved, form)`: the editor's confirm text for leaving with an unsaved Lv Up.
+
+See the gotcha "Two copies of one character must never overwrite each other".
 - **No local copy** → `'adopt'`: take the server record and cache it locally. This is the only server → local path, and it exists so a character created on another device can be discovered.
 - **Local copy exists** → the local copy always wins. If it is newer, `'push'` it to the server (a no-op while sync is off); otherwise `'keep'` and do nothing. The server is **never** written over local, even with a newer `updatedAt`, and even when the local record has no `updatedAt` at all.
 
@@ -205,7 +214,7 @@ The single door to the `ond-homebrew` localStorage key, plus the pure logic the 
 - `sanitizeImported(data)` → `{ ok: true, item }` or `{ ok: false, error }`. Rejects non-objects, arrays, unknown types and blobs over 64 KB; prunes hostile extra keys rather than storing them. Always drops `_inboxId` (only the inbox sync may set it).
 - `META_FIELDS` (`_id`, `createdAt`, `updatedAt`, `_inboxId`) survive `pruneToType`, so an inbox item keeps its link through an edit.
 
-### campaign.js (~200 lines)
+### campaign.js (~230 lines)
 Campaign helpers shared by the sheet, the campaign page and the tracker. Pure (storage is passed in); tests in `campaign.test.js`.
 
 **Derived stats — the sheet uses these too, one source of truth:**
@@ -220,13 +229,32 @@ Campaign helpers shared by the sheet, the campaign page and the tracker. Pure (s
 - `avatarSignature(url)` — short fingerprint (`<length>:<fnv1a>`), `''` for none
 - `sharedAvatarSrc(campaignId, sheet)` — `<img src>` for a shared portrait, versioned by the fingerprint; `''` unless `sheet.hasAvatar`
 - `needsReshare(char, shared)` — nothing shared yet, a different character shared, or the local `updatedAt` is newer than `charUpdatedAt`
-- `setLocalCampaignLink(storage, campaignId, characterId, fallbackChar?)` — writes `campaignId` on that local character and removes it from any other; `''` only clears. Deliberately does **not** touch `updatedAt`.
+- `setLocalCampaignLink(storage, campaignId, characterId, fallbackChar?, serverId = '')` — writes `campaignId` (and, when `serverId` is given, `campaignServerId` — the campaign server the link was made on) on that local character and removes **both** fields from any other character linked to that campaign; `''` only clears. The target is rewritten when either field differs; the 4-argument form behaves as before (no `campaignServerId`). The only writer of these fields. Deliberately does **not** touch `updatedAt`.
+- `dropStaleCampaignLink(campaignId, { storage = localStorage, target = window })` — `setLocalCampaignLink(storage, campaignId, '')`, then dispatches `ond-campaign-link-cleared` (`detail: { campaignId }`) so an open sheet in this tab forgets it too. Called only by `useCampaignShare` and `CampaignTurnBar`, only when `shouldClearCampaignLink` holds.
+- `applyStoredCampaignLink(prev, stored)` / `withoutCampaignLink(prev, campaignId)` — the two pure `setChar` updaters used by `useCharacterSync`.
 
 **Display:** `timeAgo(iso, now)`, `findPlayer(campaign, playerName)`, `quickD20(bonus, rng)`.
 
-### campaignApi.js (~55 lines)
-The network side. Nothing throws — every call resolves `{ ok, status, data, error }`.
-- `campaignRequest(method, path, body)` — `fetch('/api/campaigns/' + path)`
+### campaignServer.js (~120 lines)
+Pure campaign-server connection rules for the pages; tests in `campaignServer.test.js`.
+- `CONNECTION_CODES` — `not-connected, refused, timeout, bad-address, unreachable, bad-password, too-many-attempts, busy, bad-reply, too-many-requests, not-ond, protocol, own-server-down`; `isConnectionProblem(r)`. `campaign-not-found` is **not** one — it is about the campaign, not the connection.
+- `ownServerDownReply({ status, json, contentType, text })` — true for an empty, non-JSON 5xx `text/plain` (or untyped) reply: that is the Vite dev server's proxy reporting a dead :3001 (fetch does not throw there). `jsonRequest` in `campaignApi.js` maps it to `{ status: 0, code: 'own-server-down' }`. The own server's and proxy's own errors are always JSON, and a campaign server's non-JSON reply arrives as `application/octet-stream`, so neither is mistaken for it.
+- `connectionBanner(r, { hosting })` — CampaignView's banner text per code ("Lost the connection to the campaign server — the host stopped it or went offline. Retrying…", "The host changed the campaign server password. Reconnect on the Campaigns page.", "The campaign server is busy. Retrying…", and for a host whose own server is stopped "Your campaign server is stopped. Start it on the Campaigns page."); falls back to `r.error`.
+- `forwardingSteps({ port, lanAddress, platform })` — router admin page, forward TCP port → LAN address, the firewall step per platform (Windows: "Allow an app through Windows Firewall … (Private, or Public …)"; Linux: `sudo firewall-cmd --add-port=<port>/tcp --permanent && sudo firewall-cmd --reload`; macOS: allow Node.js), give friends `<public IP>:<port>`, test from outside your home (hairpin NAT), CGNAT → Tailscale.
+- `serverVersionMismatch(r, clientVersion)` — for `GET /api/campaign-host`: 404, or 2xx that is not JSON (an old server's `index.html`), or 2xx JSON whose `version` is missing/different → true; status 0 → false (that is `own-server-down`).
+- **`shouldClearCampaignLink(char, r)`** — true only for 404 + `code === 'campaign-not-found'` + a non-empty `r.serverId` + (`!char.campaignServerId` or equal to `r.serverId`). Network errors, 401, 429, 5xx, other 404s and answers without a server id never clear a link.
+- `campaignsPageView({ conn, hostStatus, version })` → `'restart' | 'own-server-down' | 'not-local' | 'panels' | 'list'` (configured but `rejected` → `'panels'`); `nextFailureCount(prev, r)` (connection problem → +1, success → 0, anything else unchanged).
+
+### campaignApi.js (~95 lines)
+The network side. Every request goes to this player's own server, which forwards campaign calls to the campaign server (`server/campaignProxy.js`). Nothing throws — every call resolves `{ ok, status, data, error, code, serverId, json }`:
+- `code` — the error body's `code` (`refused`, `timeout`, `bad-password`, `campaign-not-found`, …); status 0 (this player's own server did not answer) → `code: 'own-server-down'`, `error: 'Could not reach your own OND server. Is the app still running?'`
+- `serverId` — the `X-OND-Server-Id` response header (`''` when the answer did not come from a campaign server: the proxy never invents it)
+- `json` — whether the body parsed as JSON (an old server answers unknown paths with 200 `index.html`)
+
+Calls:
+- `campaignRequest(method, path, body)` — `/api/campaigns/` + path
+- `campaignHostApi` — `status()`, `start({ port, password, autoStart })`, `stop()`, `publicIp()` (contacts an outside service — only on the Show public IP button)
+- `campaignConnectionApi` — `get()`, `connect({ url, password })` (saves after the test passes), **`check({ url, password })`** (the same PUT with `dryRun: true` — nothing saved, Join's Test), `test()` (re-test the saved one), `disconnect()`
 - `shareCharacter(campaignId, playerName, char, { link })` — uploads `buildShare(char, readHomebrew())` without the portrait, and again with it when the server answers `needAvatar: true`. `link: true` only from the campaign page's character picker; everything else is a refresh (409 unless that character is the linked one)
 - `encounterApi` — `get, start, end, next(id, from), prev(id, from), add, update, remove, setMine(id, playerName, initiative, bonus, force)`. `force` = replace an initiative that is already set after turns have begun (the tracker's own Reroll / typed value; the sheet's roll never forces)
 - `postCampaignRoll(id, roll)`, `getPlayerName()`

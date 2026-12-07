@@ -28,6 +28,26 @@ All notable changes to OND (Odyssey & Dragons) will be documented in this file.
 
 ## vX.X.X — Unreleased
 
+## v1.12.0 — 2026-12-07
+
+### Added
+- **Host campaigns on your own computer.** On the Campaigns page, the DM (or anyone) presses **Start Campaign Server**, picks a port (3005 by default) and a password, and forwards that port on their router. The page shows the port, your computer's network address, your public address (when you press Show public IP) and short router and firewall steps. Friends enter your address and the password under **Join a campaign server**, and everything works as before: join codes, shared character sheets, the initiative tracker and the roll log. The campaigns are saved on the host's computer.
+- **Clear connection messages:** wrong password, nothing listening at that address (the server is stopped or the port is forwarded to the wrong computer), no answer at all (port not forwarded, firewall, or host offline), a mistyped address, and too many wrong passwords. If the host stops the server mid-session, the campaign page says so and reconnects by itself once it is back. If the host changes the password, open pages stop retrying the old one, so reconnecting with the new password works straight away.
+- Optional: start the campaign server automatically when OND starts.
+
+### Changed
+- **Campaigns no longer use MongoDB.** Everyone in a group needs this version. Campaigns from the old shared database are not carried over; start a new one on the host. A character still linked to an old campaign is unlinked on your device the first time the campaign server says that campaign does not exist.
+
+### Removed
+- The Settings → Database tab (MongoDB connection string, Test Connection, "Upload Data to Database") and the Database data source for the Spells and Equipment pages. They always use the data built into the app. Spells or items that were added while the Database source was selected were saved only in the shared database, so they are gone; re-create them as homebrew if you still need them.
+- The MongoDB seed scripts, `build-local-json.js`, `update-descriptions.js` and the `mongoose` dependency. A `MONGODB_URI` line left in `server/.env` is ignored and can be deleted.
+
+### Fixed
+- **Levelling up no longer gets undone.** There were three ways a new level was lost:
+  - **Lv Up in the character editor without saving.** It only changed the form, and Back to Sheet threw it away. The editor now asks before leaving with an unsaved level, the browser warns when you close the tab, and the Lv Up message says to click Save Changes.
+  - **The same sheet open in two tabs.** A level-up in one tab was written over by the other tab's older copy the next time you clicked anything there. An open sheet now picks up newer changes saved by another tab.
+  - **The editor open in another tab while you levelled up on the sheet.** Save Changes wrote back the old level, HP and hit dice. Save now keeps only the fields you changed in the editor and takes everything else from the latest saved character.
+
 ## v1.11.4 — 2026-11-29
 
 ### Fixed

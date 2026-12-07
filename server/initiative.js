@@ -1,5 +1,5 @@
-// Initiative order for a campaign encounter. Pure functions over plain data (no mongoose, no
-// express) so the rules are testable: `node --test server/initiative.test.js`.
+// Initiative order for a campaign encounter. Pure functions over plain data (no express, no file
+// access) so the rules are testable: `node --test server/initiative.test.js`.
 //
 // An encounter is { active, round, currentId, combatants: [{ _id, name, kind, playerName,
 // initiative, bonus, order }] }. Whose turn it is is stored as a combatant ID, never an index:

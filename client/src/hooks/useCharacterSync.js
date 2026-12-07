@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { resolveLoadAction } from '../utils/charSync';
+import { resolveLoadAction, newerStoredCopy } from '../utils/charSync';
 import { campaignRequest, getPlayerName } from '../utils/campaignApi';
+import { applyStoredCampaignLink, withoutCampaignLink } from '../utils/campaign';
 
 const STORAGE_PREFIX = 'ond-char-';
 const SYNC_DEBOUNCE = 1500; // ms before syncing to server
@@ -128,10 +129,14 @@ export function useCharacter(id, { syncEnabled = true, sharedChar = null } = {})
     return () => { if (syncTimer.current) clearTimeout(syncTimer.current); };
   }, []);
 
-  // The campaign link (`campaignId`) is set from the campaign page, not from the sheet. If that
-  // happens in another tab while this sheet is open, pick it up — otherwise this tab's next save
-  // would write its older copy back and silently undo the link (or the unlink). Only that one
-  // field is taken; everything else in memory stays authoritative.
+  // The campaign link (`campaignId` + `campaignServerId`) is set from the campaign page, not from
+  // the sheet. If that happens in another tab while this sheet is open, pick it up — otherwise
+  // this tab's next save would write its older copy back and silently undo the link (or the
+  // unlink). A link write keeps `updatedAt`, so only those fields are taken; a real edit in
+  // another tab (newer `updatedAt`) replaces the in-memory copy (newerStoredCopy), or this tab's
+  // next save would undo it — "levelling up resets the level" with the sheet open in two tabs.
+  // The same-tab case: the turn bar or the share hook clearing a stale link (dropStaleCampaignLink)
+  // fires `ond-campaign-link-cleared`, because the `storage` event never fires in the tab that wrote.
   useEffect(() => {
     if (!id || isShared) return;
     const onStorage = (e) => {
@@ -139,14 +144,21 @@ export function useCharacter(id, { syncEnabled = true, sharedChar = null } = {})
       let stored = null;
       try { stored = JSON.parse(e.newValue); } catch { return; }
       if (!stored || typeof stored !== 'object') return;
-      setChar(prev => {
-        if (!prev || prev.campaignId === stored.campaignId) return prev;
-        const { campaignId: _old, ...rest } = prev;
-        return stored.campaignId ? { ...rest, campaignId: stored.campaignId } : rest;
-      });
+      // A newer edit from another tab (a level-up, HP, anything) is adopted whole — raw setChar, no
+      // write-back, so tabs can't bounce it between them. Otherwise only the link fields are taken.
+      setChar(prev => newerStoredCopy(prev, stored) || applyStoredCampaignLink(prev, stored));
+    };
+    const onCleared = (e) => {
+      const campaignId = e?.detail?.campaignId;
+      if (!campaignId) return;
+      setChar(prev => withoutCampaignLink(prev, campaignId));
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    window.addEventListener('ond-campaign-link-cleared', onCleared);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('ond-campaign-link-cleared', onCleared);
+    };
   }, [id, isShared]);
 
   // Update character (local-first)
@@ -249,7 +261,7 @@ export function useCharacterList() {
   // Delete character from both local and server
   const deleteCharacter = useCallback(async (id) => {
     // A character shared with a campaign: take its copy out of the campaign too (best effort —
-    // without the database this simply fails quietly). The player stays a member.
+    // without a campaign server connection this simply fails quietly). The player stays a member.
     try {
       const campaignId = JSON.parse(localStorage.getItem(`${STORAGE_PREFIX}${id}`) || 'null')?.campaignId;
       const playerName = getPlayerName();

@@ -12,3 +12,7 @@ Discord.md
 
 # Homebrew inbox items (local content, not code)
 server/data/homebrew-inbox/*.json
+
+# Campaign server (host's campaigns + password hash) and a player's saved connection (holds the password)
+server/data/campaign-server/
+server/data/campaign-connection.json
