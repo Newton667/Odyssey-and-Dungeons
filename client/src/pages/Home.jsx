@@ -104,6 +104,7 @@ export default function Home() {
           { to: '/campaigns', icon: '📜', label: 'Campaigns', desc: 'Track your adventures' },
           { to: '/spells', icon: '✨', label: 'Spells', desc: 'Browse the spellbook' },
           { to: '/equipment', icon: '⚔️', label: 'Equipment', desc: 'Browse weapons & gear' },
+          { to: '/monsters', icon: '🐉', label: 'Monsters', desc: 'SRD bestiary & homebrew' },
           { to: '/homebrew', icon: '🔮', label: 'Homebrewer', desc: 'Create & share custom content' },
         ].map(({ to, icon, label, desc }) => (
           <Link key={to} to={to} style={{ textDecoration: 'none' }}>

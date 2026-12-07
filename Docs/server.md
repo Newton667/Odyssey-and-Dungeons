@@ -20,6 +20,7 @@ Express entry point.
 - `/api/campaigns` → `createCampaignProxy` (campaignProxy.js) *(behind `requireLocal`)* — forwarded to the saved campaign server
 - `/api/campaign-host` → `createHostRouter` (campaignHostRoutes.js) *(behind `requireLocal`)*
 - `/api/homebrew-inbox` → routes/homebrewInbox.js *(read-only files)*
+- `/api/local-monsters` → routes/localMonsters.js *(behind `requireLocal`)* — this computer's own Monster Manual import
 - **unknown `/api/*` → 404 `{ error: 'Not found' }` (JSON)**, before the SPA catch-all — a newer page asking for an endpoint this server does not have gets a recognisable answer, never `index.html` (servers before v1.12 still answer 200 `index.html`; the client's `serverVersionMismatch` handles that)
 
 **Middleware / guards:**
@@ -168,15 +169,15 @@ No CORS, no static files, `x-powered-by` and ETags off.
 
 *Portrait handshake:* the body always carries `avatarSig`. `avatarUrl` present → stored (the fingerprint is kept even when the image is refused — too large, not a raster image — so it is not re-sent on every refresh; `hasAvatar` says whether there is an image). Absent and the stored fingerprint matches → kept. Absent and different → `needAvatar: true`, and the client sends it again with the image. The portrait file is written **before** the sheet record, so a failed write never leaves an `avatarSig` claiming an image that is not there. An `/uploads/…` path is inlined by the uploader's own proxy (`campaignProxy.js`); the campaign server itself refuses such paths (`cleanAvatarUrl`).
 
-**Initiative** (rules: `server/initiative.js`; every answer is the encounter in turn order: `{ active, round, currentId, combatants: [{ _id, name, kind, playerName, initiative, bonus }] }`)
+**Initiative** (rules: `server/initiative.js`; every answer is the encounter in turn order: `{ active, round, currentId, combatants: [{ _id, name, kind, playerName, initiative, bonus, hp?, maxHp?, ac?, monsterRef? }] }`. The last four appear only on creatures that have them, so an old client sees the old shape. `monsterRef` is a pointer `{ edition, key }`, and the campaign server never stores monster data)
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/campaigns/:id/encounter` | Current encounter (`active: false` + empty when none) |
 | POST | `/api/campaigns/:id/encounter/start` | Start with every member who has a character (modifier from their shared sheet); every combatant gets an `_id` (`withId`). A running encounter is left alone unless `{ restart: true }` |
 | POST | `/api/campaigns/:id/encounter/end` | End and clear |
-| POST | `/api/campaigns/:id/encounter/combatants` | `{ name, count?, initiative?, bonus? }` adds creatures (1–20, numbered, sharing the initiative), or `{ playerName }` puts that member's character in. 409 when no encounter runs |
-| PATCH | `/api/campaigns/:id/encounter/combatants/:cid` | `{ initiative?, name?, bonus? }` — `initiative: null` clears it |
+| POST | `/api/campaigns/:id/encounter/combatants` | `{ name, count?, initiative?, bonus?, hp?, ac?, monsterRef? }` adds creatures (1–20, numbered, sharing the initiative), or `{ playerName }` puts that member's character in. `hp` is one number for every copy or a per-copy array (extra entries ignored, missing copies get none); `maxHp` starts equal to `hp`. Everything is cleaned (`cleanHp` 0–9999, `cleanAc` 0–99, `cleanMonsterRef`), and keys are stored only when set. 409 when no encounter runs |
+| PATCH | `/api/campaigns/:id/encounter/combatants/:cid` | `{ initiative?, name?, bonus?, hp?, maxHp?, ac? }` — `initiative: null` clears it; `hp`/`maxHp`/`ac` apply to creatures (`kind: 'npc'`) only, `null` clears |
 | DELETE | `/api/campaigns/:id/encounter/combatants/:cid` | Remove; if it was their turn, the turn passes on. An id that is already gone answers the encounter (200) |
 | POST | `/api/campaigns/:id/encounter/initiative` | A player's own roll: `{ playerName, initiative, bonus?, force? }`. Adds their character if it is not in the fight. **Does nothing, with 200, when no encounter runs** — the sheet calls it on every Initiative roll. Once turns are under way, an initiative that is already set is kept unless `force: true` (the tracker's own Reroll / typed value); a stray Initiative click on the sheet must not re-sort the order mid-fight |
 | POST | `/api/campaigns/:id/encounter/next` · `/prev` | Step the turn. `{ from }` names the turn the caller saw; if the turn has already moved, nothing happens (a double press advances once). 409 when no encounter runs |
@@ -338,7 +339,8 @@ Pure turn-order rules, no express, no file access. Tests: `node --test server/in
 - `sortCombatants(list)` — highest initiative first; not rolled (`null`) last; entries that are not objects are dropped; ties → higher modifier, then whoever was added first. (The rulebooks leave ties to the DM and the players; the DM can always type a different number.)
 - `advanceTurn(enc, dir)` → `{ currentId, round }` — no turn yet → top of the order, round 1; forward off the end → top, round + 1; backward off the top → bottom, round − 1, never before round 1; an unknown `currentId` restarts from the top without counting a round.
 - `turnAfterRemoval(enc, id)` — the pointer only moves when it was that combatant's turn
-- `playerCombatants(players, sheets)`, `npcNames(name, count, existingNames)` (never collides with a name already in the fight), `encounterView(enc)` (what the API sends), `cleanInitiative` (−99…999 or `null`), `cleanBonus`, `cleanName`.
+- `playerCombatants(players, sheets)`, `npcNames(name, count, existingNames)` (never collides with a name already in the fight), `encounterView(enc)` (what the API sends; `hp`/`maxHp`/`ac`/`monsterRef` only when set), `cleanInitiative` (−99…999 or `null`), `cleanBonus`, `cleanName`.
+- `cleanHp` (whole number 0–9999), `cleanAc` (0–99): blank, boolean or non-finite → `null`. `cleanMonsterRef(v)` → exactly `{ edition, key }` with `edition` in `MONSTER_REF_EDITIONS` (`'2014' | '2024' | 'homebrew' | 'mm2014'`) and `key` trimmed to 1–80 characters, else `null`.
 
 ### campaignSheets.js
 Pure validation for shared sheets (no express). Tests: `node --test server/campaignSheets.test.js`.
@@ -355,3 +357,17 @@ The homebrew inbox: JSON files in `server/data/homebrew-inbox/` (or `HOMEBREW_IN
 | GET | `/api/homebrew-inbox` | `{ entries: [{ id, hash, item }], errors: [{ file, error }] }`, `Cache-Control: no-store` |
 
 `readInbox(dir)` reads every `*.json` (skipping names starting with `_` or `.`, and files over 1 MB). A file holds one item or an array; the id is the file name without `.json`, plus `#<n>` for array entries; `hash` is a sha1 of the item's JSON. Never throws: a missing folder is empty, bad JSON and non-object entries go to `errors`. Validation is the client's (`sanitizeImported`). Tests: `node --test server/homebrewInbox.test.js`. Check files the way the page will with `node scripts/homebrew-inbox-check.mjs`.
+
+### routes/localMonsters.js + localMonsters.js
+The user's own Monster Manual (2014) import: `server/data/local-monsters/mm2014.json`, written by `scripts/monsters/import-mm2014.mjs` (gitignored, with its `mm2014-report.md`). **This computer only.**
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| GET | `/api/local-monsters` | `{ present, entries, error? }`, `Cache-Control: no-store`. Mounted behind `requireLocal`: another device, or a non-localhost `Host`, gets 403 "Only this computer can do that." |
+
+`readLocalMonsters(dir)` (`OND_LOCAL_MONSTERS_DIR` overrides the folder) never throws:
+- no file → `{ present: false, entries: [] }`;
+- a JSON array → `{ present: true, entries }`;
+- unreadable, not an array, or over 20 MB → `{ present: true, entries: [], error }`.
+
+**Never mount this on the campaign server** (`campaignServer/app.js`), which is reachable from the internet. An app server older than this feature answers the JSON 404, which the client treats as "no local monsters". Tests: `node --test server/localMonsters.test.js`.

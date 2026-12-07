@@ -3,7 +3,7 @@
 ## Navbar.jsx (~108 lines)
 Top navigation bar visible on all pages.
 - OND branding/logo link to home
-- Navigation links: Home, Characters, Campaigns, Spells, Equipment, Homebrewer (+ Settings gear icon)
+- Navigation links: Home, Characters, Campaigns, Spells, Equipment, Monsters, Homebrewer (+ Settings gear icon). Link padding and font scale with the viewport (`clamp(...)`) so all of them fit; see known-patterns-and-gotchas.md → "Horizontal overflow containment clips"
 - Quick character access (last viewed character shortcut)
 - Responsive layout
 
@@ -89,20 +89,41 @@ Number input that prevents the deselection bug.
 - `onChange(number)` — Callback with parsed number
 - `min`, `max` — Clamp bounds
 - `allowEmpty` — a blank box is a real answer: `onChange(null)` and the box stays blank, instead of snapping to `0`. For values that can be "not set yet" (an initiative nobody has rolled). Callers must handle `null`.
+- `revertOnEmpty` — a blank box means "never mind": the box shows `value` again and `onChange` is not called. For values the parent cannot store as empty (a creature's HP once it has one). Without it, a parent that ignores `null` leaves the box blank while the stored value is unchanged.
+- The parse/clamp step is the pure `commitNumber` in `utils/numInput.js` (tested in `numInput.test.js`).
 - All other props passed through to `<input>`
 
-## InitiativeTracker.jsx (~210 lines)
+## InitiativeTracker.jsx (~360 lines)
 The campaign's initiative tracker (Initiative tab of `CampaignView`).
 
 **Props:** `campaignId`, `encounter` (`{ active, round, currentId, combatants }`, already in turn order from the server), `onEncounter(view)` (called with the fresh encounter after every action), `onError(message)`, `players`, `playerName`, `isDm`, `myBonus` (the viewer's own initiative modifier, or `null`).
 
 - **No encounter:** the DM gets Start Encounter; players get a line saying the DM starts it.
-- **DM:** Begin Combat / Next Turn / Back, End Encounter (inline confirm), reroll or type any initiative, remove a combatant, add creatures (`AddCreatureForm`: name, how many, modifier, initiative — blank = `quickD20(modifier)`, a group shares the roll), and put a benched member's character into the fight.
+- **DM:** Begin Combat / Next Turn / Back, End Encounter (inline confirm), reroll or type any initiative, remove a combatant, add creatures, and put a benched member's character into the fight.
+- **`AddCreatureForm`, two modes.** **From monster list** (default) is `MonsterPicker` plus name, how many (1–20), init. modifier (filled from the picked monster), initiative (blank = rolled) and HP Average/Roll. The AC is shown. It submits `buildMonsterCombatant(...)`: `{ name, count, bonus, initiative, hp (number or per-copy array), ac, monsterRef }`. **Custom** is the old form plus optional HP and AC. A group always shares one initiative roll.
+- **DM creature columns** (rows with `kind: 'npc'`): AC, an editable HP box (`NumInput revertOnEmpty`, 0–9999, "/ max"; a row at 0 HP is dimmed), and **Stat block** when the creature has a `monsterRef`. The HP box only appears once the server reports creature HP/AC (`encounterSupportsHp(combatants)`). An older campaign server never sends them, so its rows look as they did before. Clearing an HP box sends nothing and the box shows the HP again (sending `null` would drop the value, and with no HP or AC left anywhere the HP boxes would vanish for good). **Players never see creature HP or AC.** This is UI only: the encounter view still carries the values.
+- **`MonsterOverlay`** (module scope, `position: fixed`, so the page's overflow containment cannot clip it) resolves the combatant's `monsterRef` on this machine with `findMonsterByRef`. When the monster is not on this computer (another DM's homebrew or local MM entry) it says "This monster's stat block is not on this computer."
 - **Player:** Roll (3D dice with their own modifier; also posted to the roll log) or type their own initiative — both sent with `force`, so they also work mid-fight — and **End Turn** on their turn. No controls on anyone else's row.
 - `round === 0` / empty `currentId` means "still rolling" — the header reads "Roll for initiative" and the DM's button is Begin Combat.
 - The initiative box is `NumInput allowEmpty`; `setFor` ignores an unchanged value, so focusing and leaving the box never writes.
 - "DM" is only what the UI offers (`players[].role === 'dm'` for this `ond-player-name`); there is no authentication behind it.
-- `CombatantRow` and `AddCreatureForm` are module-level components.
+- `CombatantRow`, `AddCreatureForm` and `MonsterOverlay` are module-level components. The overlay's state hook sits above the tracker's early return (hooks order).
+
+## MonsterStatBlock.jsx (~165 lines)
+Read-only stat block: `<MonsterStatBlock monster={m} />`. No roll buttons yet.
+- Name, size/type/alignment, AC (+ note), HP (+ formula), speed, **Initiative** (`formatInitiative`: for 2024 and for homebrew shown under both editions, the value with the static score in brackets, e.g. `+12 (22)`; for any record with edition `'2014'` (SRD 5.1, the local MM import, homebrew made for 2014), whose books print no Initiative line, only the modifier the tracker rolls with, e.g. `+2`), a six-column ability grid (`minmax(0, 1fr)`), saves, skills, damage/condition lines, senses, languages, Challenge (`XP`, lair XP, PB), then Traits / Actions / Bonus Actions / Reactions / Legendary Actions (with the standard intro when `legendaryUses` is set). Usage suffixes come from `usageLabel` (`Recharge 5–6`, `3/Day, or 4/Day in Lair`, `Recharges after a Short or Long Rest`).
+- A local import entry with `parseWarnings` shows a "Check:" box listing them (and the PDF page).
+- Exports `SourceBadge` (SRD 5.1 / SRD 5.2 gold, Homebrew purple, "MM 2014 (local)" teal; the title is the attribution statement, or the local-PDF note) and `sourceBadgeTitle`.
+- `Line`, `FeatureList` are module scope.
+
+## MonsterForm.jsx (~190 lines)
+The homebrew monster editor used by the Monsters page. Props: `initial` (a form from `monsterToForm` / `emptyMonsterForm`), `title`, `errors`, `onSave(form)`, `onCancel`. Every number is a `NumInput` (an empty AC/HP stays empty, so `validateMonster` can say so). The CR select has a "—" option, shown when a record has no CR (an inbox file or share code), so the save says so and choosing 0 still registers. The parent keys it by `editor.seq` (see the gotcha "Key a reusable form by its opening"). Saves/skills are typed as "Perception +4, Stealth +6" and damage lists as "fire, cold". Features are edited with `FeatureRows` (module scope): name, description, attack bonus, damage text (`1d6+2 slashing, 2d4 fire`), DC, and usage (recharge / per day + in lair / rest). `F` (a labelled field) is module scope too.
+
+## MonsterPicker.jsx (~80 lines)
+Monster search for the tracker. Props: `edition`, `onEdition(e)` (the caller stores `ond-monster-edition`), `onPick(monster, key)`, `selectedKey`. It shows the `EditionToggle`, a literal search, and up to 30 matches as "Name · CR · AC · HP · init" with the `SourceBadge`. The data is the SRD list for the edition, this browser's homebrew, and in 2014 the local MM entries. An attribution line links to `/monsters`.
+
+## EditionToggle.jsx (~20 lines)
+The 2014 (SRD 5.1) / 2024 (SRD 5.2) switch shared by the Monsters page and `MonsterPicker`. Props: `edition`, `onChange(e)`, `size` (`'normal'` | `'small'`). Stateless: the caller keeps the edition and writes `ond-monster-edition` (`setMonsterEditionPref`).
 
 ## CampaignServerPanel.jsx (~250 lines)
 The Campaigns page's campaign-server controls. Three named exports, **all at module scope** (critical bug #1). Server error sentences are shown verbatim.

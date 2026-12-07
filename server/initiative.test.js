@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   cleanInitiative, cleanBonus, cleanName, sortCombatants, advanceTurn, turnAfterRemoval,
-  playerCombatants, npcNames, encounterView,
+  playerCombatants, npcNames, encounterView, cleanHp, cleanAc, cleanMonsterRef,
 } = require('./initiative.js');
 
 const c = (id, initiative, bonus = 0, order = 0, extra = {}) => ({ _id: id, name: id, kind: 'npc', initiative, bonus, order, ...extra });
@@ -145,4 +145,55 @@ test('encounterView: sorted, plain, ids as strings; inactive or missing → empt
   });
   assert.deepEqual(encounterView(undefined), { active: false, round: 0, currentId: '', combatants: [] });
   assert.deepEqual(encounterView({ active: false, round: 4, currentId: 'x', combatants: [c('a', 1)] }), { active: false, round: 0, currentId: '', combatants: [] });
+});
+
+test('cleanHp: blank/boolean/junk → null; whole number clamped to 0..9999', () => {
+  for (const v of ['', null, undefined, true, NaN, 'abc']) assert.equal(cleanHp(v), null, String(v));
+  assert.equal(cleanHp(0), 0);
+  assert.equal(cleanHp('12'), 12);
+  assert.equal(cleanHp(12.9), 12);
+  assert.equal(cleanHp(-5), 0);
+  assert.equal(cleanHp(9999), 9999);
+  assert.equal(cleanHp(12000), 9999);
+});
+
+test('cleanAc: whole number clamped to 0..99', () => {
+  assert.equal(cleanAc(''), null);
+  assert.equal(cleanAc(0), 0);
+  assert.equal(cleanAc(15.7), 15);
+  assert.equal(cleanAc(99), 99);
+  assert.equal(cleanAc(100), 99);
+  assert.equal(cleanAc(-1), 0);
+});
+
+test('cleanMonsterRef: a pointer { edition, key } and nothing else', () => {
+  assert.deepEqual(cleanMonsterRef({ edition: '2024', key: 'goblin-warrior', extra: 1 }), { edition: '2024', key: 'goblin-warrior' });
+  assert.deepEqual(cleanMonsterRef({ edition: 'homebrew', key: '  hb-1  ' }), { edition: 'homebrew', key: 'hb-1' });
+  assert.deepEqual(cleanMonsterRef({ edition: '2014', key: 'k'.repeat(80) }), { edition: '2014', key: 'k'.repeat(80) });
+  assert.equal(cleanMonsterRef({ edition: '2014', key: 'k'.repeat(81) }), null);
+  assert.equal(cleanMonsterRef({ edition: '2014', key: '   ' }), null);
+  assert.equal(cleanMonsterRef({ edition: 'mm', key: 'x' }), null);
+  assert.equal(cleanMonsterRef(null), null);
+  assert.equal(cleanMonsterRef('goblin'), null);
+});
+
+test('cleanMonsterRef: a local Monster Manual import is referenced as mm2014 (key only)', () => {
+  assert.deepEqual(cleanMonsterRef({ edition: 'mm2014', key: 'mm2014-x' }), { edition: 'mm2014', key: 'mm2014-x' });
+});
+
+test('encounterView: hp/maxHp/ac/monsterRef only when set (0 counts as set)', () => {
+  const view = encounterView({
+    active: true, round: 1, currentId: '',
+    combatants: [
+      c('a', 10),
+      c('b', 9, 0, 1, { hp: 0 }),
+      c('d', 8, 0, 2, { hp: 7, ac: 15, maxHp: 7, monsterRef: { edition: '2014', key: 'goblin' } }),
+    ],
+  });
+  const [a, b, d] = view.combatants;
+  assert.equal('hp' in a, false);
+  assert.equal('ac' in a, false);
+  assert.equal('monsterRef' in a, false);
+  assert.equal(b.hp, 0);
+  assert.deepEqual({ hp: d.hp, maxHp: d.maxHp, ac: d.ac, monsterRef: d.monsterRef }, { hp: 7, maxHp: 7, ac: 15, monsterRef: { edition: '2014', key: 'goblin' } });
 });

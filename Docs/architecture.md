@@ -14,7 +14,7 @@ OND/
 │   ├── src/
 │   │   ├── components/      # Reusable UI components
 │   │   ├── context/         # React context providers (Theme, Dice)
-│   │   ├── data/            # Local JSON data (equipment, spells)
+│   │   ├── data/            # Local JSON data (equipment, spells; monsters-2014/2024.json lazy-loaded; MONSTERS-LICENSE.md)
 │   │   ├── hooks/           # Custom React hooks
 │   │   ├── pages/           # Route-level page components
 │   │   ├── utils/           # D&D constants, helpers, class data
@@ -27,6 +27,7 @@ OND/
 │   ├── campaignServer/      # The host's campaign server: model, JSON file store, auth, routes, app, host controller
 │   ├── routes/              # API route handlers (characters, homebrew inbox)
 │   ├── data/characters/     # Local character JSON files
+│   ├── data/local-monsters/ # (gitignored, this PC only) your own Monster Manual import: mm2014.json + mm2014-report.md
 │   ├── data/campaign-server/        # (host only, gitignored) campaigns, shared sheets, config.json
 │   ├── data/campaign-connection.json # (gitignored) the campaign server this player uses + its password
 │   ├── campaignProxy.js     # /api/campaigns → the saved campaign server
@@ -35,6 +36,7 @@ OND/
 ├── Docs/                    # Documentation
 ├── scripts/
 │   ├── ensure-deps.js       # Platform-aware dependency install (used by both launchers + root postinstall)
+│   ├── monsters/            # build-srd-monsters.mjs (pinned SRD sources → monsters-*.json), import-mm2014.mjs + mm-parser.mjs (local MM import), check-no-local-mm.mjs (leak check)
 │   └── ond-desktop.sh       # Loads nvm, then runs start.sh — what OND.desktop executes
 ├── start.bat                # Launcher (Windows)
 ├── start.sh                 # Launcher (Linux)
@@ -89,6 +91,12 @@ One player (usually the DM) hosts the campaigns from their own app; MongoDB is g
 
 The link itself lives in two places that the campaign page keeps in step: `players[].characterId` on the campaign, and `campaignId` (+ `campaignServerId`) on the local character (which is what makes the sheet post rolls, share itself and show the turn bar).
 
+### Monsters
+- **SRD monsters are bundled, generated data.** `scripts/monsters/build-srd-monsters.mjs` downloads pinned, sha256-checked SRD 5.1 / 5.2 JSON (5e-bits + Open5e for the 2024 initiative values), converts it (`convert-srd-monsters.mjs`, which also applies the pinned `SOURCE_FIXES` and the 2014 XP corrections) and writes `client/src/data/monsters-2014.json` (334) and `monsters-2024.json` (341) plus `MONSTERS-LICENSE.md`. `--check` regenerates in memory and fails on any difference. `loadMonsters(edition)` imports each file on first use, so each is its own build chunk.
+- **Homebrew monsters** are `type: 'monster'` records in `ond-homebrew` (same store, share codes and inbox as other homebrew), shown only on the Monsters page.
+- **Your own Monster Manual (2014) stays on your computer.** `scripts/monsters/import-mm2014.mjs` runs `pdftotext -bbox-layout` on the user's PDF and writes `server/data/local-monsters/mm2014.json` (gitignored). The app server serves it only through `GET /api/local-monsters`, behind `requireLocal`. The client asks for it with `loadLocalMonsters()`. It is never imported into the client bundle, never mounted on the campaign server, and never share-coded.
+- **Initiative tracker:** a creature added from the monster list carries `hp`, `maxHp`, `ac` and a `monsterRef { edition: '2014'|'2024'|'homebrew'|'mm2014', key }`, never the stat block. Each DM's machine looks the stat block up locally (`findMonsterByRef`).
+
 ## Versioning
 - Version is defined in `client/src/version.js` as `export const VERSION = 'vX.Y.Z'`
 - Home page imports and displays it automatically
@@ -101,3 +109,4 @@ The link itself lives in two places that the campaign page keeps in step: `playe
 - **Widget-based layout**: Character sheet sections are draggable/reorderable
 - **Subclass data is ruleset-keyed, and legacy picks are preserved**: every subclass read goes through `client/src/utils/subclassData.js` (`getSubclasses`, `getSubclassFeatures`, `getSubclassSpells`, `thirdCasterSpellInfo`, …), which serves the untouched 2014 data (`CLASSES`, `SUBCLASS_FEATURES`) or the 2024 tables (`SUBCLASSES_2024`, `SUBCLASS_FEATURES_2024`, `subclassSpells.js`). A subclass from the other ruleset is never rewritten when the ruleset changes — it keeps its own edition's features, choices and spells and is labelled "(2014 rules)" / "(2024 rules)". Subclass spells are derived at render (never stored in `preparedSpells`); Draconic HP is applied on events
 - **3D dice**: All rolls use Three.js physics-based dice for visual feedback
+- **Monster data: SRD only ships** (5.1 + 5.2, CC-BY-4.0, attributed in the Monsters page footer, `MONSTERS-LICENSE.md` and the README). A user's own Monster Manual 2014 can be imported locally and is never bundled, committed or shared. Combatants carry only HP/AC and a `{ edition, key }` reference.

@@ -16,3 +16,6 @@ server/data/homebrew-inbox/*.json
 # Campaign server (host's campaigns + password hash) and a player's saved connection (holds the password)
 server/data/campaign-server/
 server/data/campaign-connection.json
+
+# Monsters imported from your own Monster Manual PDF (scripts/monsters/import-mm2014.mjs) — this computer only, never commit
+server/data/local-monsters/

@@ -7,6 +7,7 @@ import {
   attunementChecked, setAttunement,
   matchesEquipCategory, resetFormForType,
   serializeProperty, parseProperty, defaultAmmoCount, setSharedHomebrew,
+  EQUIPMENT_TYPES,
 } from './homebrew';
 
 // Homebrew share codes. The old implementation was `btoa(JSON.stringify(data))`,
@@ -74,7 +75,7 @@ describe('encodeShareCode / decodeShareCode', () => {
 
 describe('upsert / remove / append — unrecognised records survive (the B1 guard)', () => {
   const build = () => [
-    { type: 'monster', name: 'Beholder' },
+    { type: 'vehicle', name: 'Beholder' },
     { _id: 'a', type: 'weapon', name: 'Axe' },
   ];
 
@@ -82,7 +83,7 @@ describe('upsert / remove / append — unrecognised records survive (the B1 guar
     const all = build();
     const out = upsertHomebrewRecord(all, { _id: 'a', type: 'weapon', name: 'Great Axe' }, 'a');
     expect(out).toHaveLength(2);
-    expect(out).toContainEqual({ type: 'monster', name: 'Beholder' });
+    expect(out).toContainEqual({ type: 'vehicle', name: 'Beholder' });
     expect(out.find(i => i._id === 'a').name).toBe('Great Axe');
     expect(all).toHaveLength(2);
     expect(all.find(i => i._id === 'a').name).toBe('Axe');   // input not mutated
@@ -92,7 +93,7 @@ describe('upsert / remove / append — unrecognised records survive (the B1 guar
     const all = build();
     const out = upsertHomebrewRecord(all, { _id: 'c', type: 'spell', name: 'Zap' }, null);
     expect(out).toHaveLength(3);
-    expect(out).toContainEqual({ type: 'monster', name: 'Beholder' });
+    expect(out).toContainEqual({ type: 'vehicle', name: 'Beholder' });
     expect(all).toHaveLength(2);
   });
 
@@ -100,7 +101,7 @@ describe('upsert / remove / append — unrecognised records survive (the B1 guar
     const all = build();
     const out = removeHomebrewRecord(all, 'a');
     expect(out).toHaveLength(1);
-    expect(out).toContainEqual({ type: 'monster', name: 'Beholder' });
+    expect(out).toContainEqual({ type: 'vehicle', name: 'Beholder' });
     expect(all).toHaveLength(2);
   });
 
@@ -108,14 +109,14 @@ describe('upsert / remove / append — unrecognised records survive (the B1 guar
     const all = build();
     const out = appendImportedRecord(all, { _id: 'b', type: 'spell', name: 'Bolt' });
     expect(out).toHaveLength(3);
-    expect(out).toContainEqual({ type: 'monster', name: 'Beholder' });
+    expect(out).toContainEqual({ type: 'vehicle', name: 'Beholder' });
     expect(all).toHaveLength(2);
   });
 });
 
 describe('normalizeHomebrewItem', () => {
   it('returns null for a record it cannot understand', () => {
-    expect(normalizeHomebrewItem({ type: 'monster', name: 'Beholder' })).toBeNull();
+    expect(normalizeHomebrewItem({ type: 'vehicle', name: 'Beholder' })).toBeNull();
     expect(normalizeHomebrewItem({ type: 'weapon', name: '' })).toBeNull();
     expect(normalizeHomebrewItem(null)).toBeNull();
   });
@@ -171,7 +172,7 @@ describe('readHomebrew / readHomebrewRaw / writeHomebrew', () => {
 
   it('hides an unrecognised record from consumers without deleting it', () => {
     localStorage.setItem('ond-homebrew', JSON.stringify([
-      { type: 'monster', name: 'Beholder' },
+      { type: 'vehicle', name: 'Beholder' },
       { _id: 'a', type: 'weapon', name: 'Axe' },
     ]));
     expect(readHomebrew()).toHaveLength(1);
@@ -196,7 +197,7 @@ describe('readHomebrew / readHomebrewRaw / writeHomebrew', () => {
     setSharedHomebrew([
       { type: 'weapon', name: 'Axe', damage: '2d6' },
       { type: 'item', name: 'Their Ring' },
-      { type: 'monster', name: 'Unreadable' },
+      { type: 'vehicle', name: 'Unreadable' },
       'junk',
     ]);
     try {
@@ -266,7 +267,7 @@ describe('sanitizeImported — blocks structure, warns on content', () => {
     expect(sanitizeImported(null).ok).toBe(false);
     expect(sanitizeImported([]).ok).toBe(false);
     expect(sanitizeImported('nope').ok).toBe(false);
-    expect(sanitizeImported({ type: 'monster', name: 'Beholder' }).ok).toBe(false);
+    expect(sanitizeImported({ type: 'vehicle', name: 'Beholder' }).ok).toBe(false);
     expect(sanitizeImported({ type: 'spell' }).ok).toBe(false);            // no name
     expect(sanitizeImported({ type: 'spell', name: 'X', blob: 'z'.repeat(70000) }).ok).toBe(false);
   });
@@ -355,7 +356,7 @@ describe('sanitizeImported', () => {
   it('rejects anything that is not a usable homebrew record', () => {
     expect(sanitizeImported([]).ok).toBe(false);
     expect(sanitizeImported(null).ok).toBe(false);
-    expect(sanitizeImported({ type: 'monster', name: 'x' }).ok).toBe(false);
+    expect(sanitizeImported({ type: 'vehicle', name: 'x' }).ok).toBe(false);
     expect(sanitizeImported({
       type: 'spell', name: 'Huge', level: 1, school: 'Evocation', description: 'x'.repeat(100000),
     }).ok).toBe(false);
@@ -555,5 +556,68 @@ describe('defaultAmmoCount', () => {
     expect(defaultAmmoCount('Flame Arrows', { stackSize: 'abc' })).toBe(20);
     expect(defaultAmmoCount('Flame Arrows', undefined)).toBe(20);
     expect(defaultAmmoCount(undefined, undefined)).toBe(20);
+  });
+});
+
+// Homebrew monsters live in the same `ond-homebrew` store as type 'monster'. Their creature type
+// is `creatureType` (on a homebrew record `type` is the record kind), and they must never reach
+// equipment readers or the equipment coercions in the normaliser.
+const bogHag = () => ({
+  _id: 'hb-1', _inboxId: 'inbox-a', type: 'monster', name: 'Bog Hag Test', creatureType: 'fey',
+  size: 'Medium', ac: 14, hp: 30, hpFormula: '', cr: 2, xp: 450,
+  abilities: { str: 14, dex: 12, con: 14, int: 12, wis: 13, cha: 14 },
+  actions: [{ name: 'Claw', desc: 'Melee Weapon Attack: +4 to hit. Hit: 6 (1d8 + 2) slashing damage.' }],
+  stackSize: 5, bonus: 2,
+});
+
+describe('homebrew monsters', () => {
+  it('survive pruneToType → normalizeHomebrewItem with their monster fields and none of the equipment ones', () => {
+    const m = normalizeHomebrewItem(pruneToType(bogHag()));
+    expect(m).not.toBeNull();
+    expect(m).toMatchObject({ type: 'monster', source: 'Homebrew', key: 'hb-1', creatureType: 'fey', _inboxId: 'inbox-a', homebrew: true });
+    expect(m.abilities).toEqual(bogHag().abilities);
+    expect(m.actions.map(a => a.name)).toEqual(['Claw']);
+    expect('stackSize' in m).toBe(false);
+    expect('bonus' in m).toBe(false);
+  });
+
+  it('EQUIPMENT_TYPES is the four equipment kinds', () => {
+    expect(EQUIPMENT_TYPES).toEqual(['weapon', 'armor', 'item', 'ammo']);
+  });
+
+  it('validateHomebrew runs the monster rules', () => {
+    expect(validateHomebrew({ type: 'monster', name: 'X' }).ok).toBe(false);
+    expect(validateHomebrew(bogHag()).ok).toBe(true);
+    expect(validateHomebrew({ ...bogHag(), hp: 0 }).ok).toBe(false);
+  });
+
+  it('a monster share code imports, keeping creatureType and dropping unknown keys', () => {
+    const r = sanitizeImported({ ...bogHag(), evil: 1 });
+    expect(r.ok).toBe(true);
+    expect(r.item.creatureType).toBe('fey');
+    expect('evil' in r.item).toBe(false);
+  });
+
+  describe('readers', () => {
+    beforeEach(() => {
+      let store = {};
+      vi.stubGlobal('localStorage', {
+        getItem: k => (k in store ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: k => { delete store[k]; },
+        clear: () => { store = {}; },
+      });
+      localStorage.setItem('ond-homebrew', JSON.stringify([
+        { _id: 'a', type: 'weapon', name: 'Axe' },
+        { _id: 'b', type: 'spell', name: 'Fire Spark', level: 0, school: 'Evocation' },
+        bogHag(),
+      ]));
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('types: EQUIPMENT_TYPES keeps monsters (and spells) out; type: monster finds them', () => {
+      expect(readHomebrew({ types: EQUIPMENT_TYPES }).map(i => i.name)).toEqual(['Axe']);
+      expect(readHomebrew({ type: 'monster' }).map(i => i.name)).toEqual(['Bog Hag Test']);
+    });
   });
 });

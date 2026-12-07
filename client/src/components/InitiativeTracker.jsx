@@ -1,17 +1,26 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import NumInput from './NumInput';
+import MonsterPicker from './MonsterPicker';
+import MonsterStatBlock from './MonsterStatBlock';
 import { useDice } from '../context/DiceContext';
 import { encounterApi, postCampaignRoll } from '../utils/campaignApi';
 import { quickD20 } from '../utils/campaign';
+import { getMonsterEditionPref, setMonsterEditionPref, initiativeModifier } from '../utils/monsters';
+import { buildMonsterCombatant, encounterSupportsHp, findMonsterByRef } from '../utils/monsterEncounter';
 
 const fmtBonus = (n) => (n >= 0 ? `+${n}` : `${n}`);
 const label = { fontSize: '11px', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.5px' };
 const smallBtn = { fontSize: '12px', padding: '4px 10px' };
 
 // One line of the turn order. Module scope — never define components inside a component.
-function CombatantRow({ c, position, isCurrent, isMine, canEdit, canRemove, rolling, onSet, onRoll, onRemove, onEndTurn }) {
+// The DM's creature columns (AC, editable HP, stat block) show only when `showHp` — the campaign
+// server reports creature HP/AC — so rows from an older server look as they always did. Players
+// never see creature HP or AC (UI only; the decision recorded in the plan).
+function CombatantRow({ c, position, isCurrent, isMine, canEdit, canRemove, rolling, onSet, onRoll, onRemove, onEndTurn, dmCreature, showHp, onHp, onStatBlock }) {
+  const down = dmCreature && c.hp === 0;
   return (
-    <div style={{
+    <div data-testid="combatant-row" style={{
+      opacity: down ? 0.55 : 1,
       display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 14px', borderRadius: '8px',
       background: isCurrent ? 'rgba(200, 168, 78, 0.12)' : 'var(--bg-card)',
       border: `1px solid ${isCurrent ? 'var(--gold)' : (isMine ? 'var(--gold-dim)' : 'var(--border)')}`,
@@ -28,6 +37,20 @@ function CombatantRow({ c, position, isCurrent, isMine, canEdit, canRemove, roll
           {c.kind === 'player' ? c.playerName : 'Creature'} · initiative {fmtBonus(c.bonus)}
         </div>
       </div>
+      {dmCreature && c.ac !== null && c.ac !== undefined && (
+        <div style={{ fontSize: '12px', color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>AC <strong style={{ color: 'var(--text)' }}>{c.ac}</strong></div>
+      )}
+      {dmCreature && showHp && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+          HP
+          <NumInput revertOnEmpty value={c.hp ?? null} min={0} max={9999} onChange={onHp} placeholder="–"
+            aria-label={`HP for ${c.name}`} style={{ width: '62px', textAlign: 'center' }} />
+          {c.maxHp !== null && c.maxHp !== undefined && <span>/ {c.maxHp}</span>}
+        </div>
+      )}
+      {dmCreature && c.monsterRef && (
+        <button className="btn btn-ghost" style={smallBtn} onClick={onStatBlock}>Stat block</button>
+      )}
       {isCurrent && isMine && (
         <button className="btn btn-primary" style={smallBtn} onClick={onEndTurn}>End Turn</button>
       )}
@@ -53,40 +76,138 @@ function CombatantRow({ c, position, isCurrent, isMine, canEdit, canRemove, roll
   );
 }
 
-// DM form: add one creature or a numbered group. A blank initiative is rolled (d20 + modifier);
-// a group shares the one roll, as the rules have it for identical monsters.
+const field = { display: 'flex', flexDirection: 'column', gap: '4px' };
+
+// Stat block of a combatant, looked up on THIS machine from its { edition, key } reference.
+// position: fixed — an absolute overlay would be clipped by the page's overflow containment.
+function MonsterOverlay({ monsterRef, onClose }) {
+  const [state, setState] = useState({ loading: true, monster: null });
+  useEffect(() => {
+    let alive = true;
+    findMonsterByRef(monsterRef)
+      .then((m) => { if (alive) setState({ loading: false, monster: m }); })
+      .catch(() => { if (alive) setState({ loading: false, monster: null }); });
+    return () => { alive = false; };
+  }, [monsterRef?.edition, monsterRef?.key]);
+  return (
+    <div role="dialog" aria-label="Monster stat block" data-testid="monster-overlay" onClick={onClose}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.6)', zIndex: 1000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '60px 16px', overflowY: 'auto' }}>
+      <div className="card" onClick={(e) => e.stopPropagation()}
+        style={{ width: 'min(640px, 100%)', padding: '12px 18px 18px' }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '4px' }}>
+          <button className="btn btn-ghost" onClick={onClose} aria-label="Close" style={{ padding: '2px 10px' }}>✕</button>
+        </div>
+        {state.loading ? (
+          <div style={{ color: 'var(--text-dim)' }}>Loading…</div>
+        ) : state.monster ? (
+          <MonsterStatBlock monster={state.monster} />
+        ) : (
+          <div style={{ color: 'var(--text-dim)' }}>This monster's stat block is not on this computer.</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const modeBtn = (on) => ({
+  padding: '4px 12px', fontSize: '12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 700,
+  background: on ? 'var(--gold)' : 'var(--surface)', border: `1px solid ${on ? 'var(--gold)' : 'var(--border)'}`,
+  color: on ? 'var(--bg-dark)' : 'var(--text-dim)',
+});
+
+// DM form: add creatures from the monster database (default) or by hand. A blank initiative is
+// rolled (d20 + modifier); a group shares the one roll, as the rules have it for identical monsters.
 function AddCreatureForm({ onAdd }) {
+  const [mode, setMode] = useState('monster');
+  const [edition, setEdition] = useState(getMonsterEditionPref);
+  const [picked, setPicked] = useState(null); // { monster, key }
   const [name, setName] = useState('');
   const [count, setCount] = useState(1);
   const [bonus, setBonus] = useState(0);
   const [initiative, setInitiative] = useState(null);
+  const [hpMode, setHpMode] = useState('average');
+  const [hp, setHp] = useState(null);
+  const [ac, setAc] = useState(null);
+
+  const changeEdition = (e) => { setEdition(e); setMonsterEditionPref(e); setPicked(null); };
+  const pick = (monster, key) => {
+    setPicked({ monster, key });
+    setName(monster.name);
+    setBonus(initiativeModifier(monster));
+  };
+  const reset = () => { setName(''); setCount(1); setInitiative(null); setHp(null); setAc(null); setPicked(null); setBonus(0); };
+
   const submit = (e) => {
     e.preventDefault();
     if (!name.trim()) return;
-    onAdd({ name: name.trim(), count, bonus, initiative: initiative === null ? quickD20(bonus) : initiative });
-    setName(''); setCount(1); setInitiative(null);
+    if (mode === 'monster') {
+      if (!picked) return;
+      onAdd(buildMonsterCombatant(picked.monster, { name: name.trim(), count, bonus, initiative, hpMode }));
+    } else {
+      onAdd({
+        name: name.trim(), count, bonus, initiative: initiative === null ? quickD20(bonus) : initiative,
+        ...(hp !== null && { hp }), ...(ac !== null && { ac }),
+      });
+    }
+    reset();
   };
+
   return (
-    <form onSubmit={submit} className="card" style={{ padding: '14px', marginTop: '16px' }}>
-      <div style={{ fontFamily: 'Cinzel, serif', fontSize: '13px', fontWeight: 700, marginBottom: '10px' }}>Add creatures</div>
+    <form onSubmit={submit} className="card" data-testid="add-creatures" style={{ padding: '14px', marginTop: '16px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px', flexWrap: 'wrap' }}>
+        <div style={{ fontFamily: 'Cinzel, serif', fontSize: '13px', fontWeight: 700 }}>Add creatures</div>
+        <button type="button" style={modeBtn(mode === 'monster')} onClick={() => { setMode('monster'); reset(); }}>From monster list</button>
+        <button type="button" style={modeBtn(mode === 'custom')} onClick={() => { setMode('custom'); reset(); }}>Custom</button>
+      </div>
+      {mode === 'monster' && (
+        <div style={{ marginBottom: '10px' }}>
+          <MonsterPicker edition={edition} onEdition={changeEdition} onPick={pick} selectedKey={picked?.key} />
+        </div>
+      )}
       <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1 1 160px' }}>
+        <div style={{ ...field, flex: '1 1 160px' }}>
           <label style={label}>Name</label>
-          <input value={name} onChange={e => setName(e.target.value)} placeholder="Goblin" maxLength={60} />
+          <input value={name} onChange={e => setName(e.target.value)} placeholder={mode === 'monster' ? 'Pick a monster' : 'Goblin'} maxLength={60} aria-label="Creature name" />
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+        <div style={field}>
           <label style={label}>How many</label>
-          <NumInput value={count} min={1} max={20} onChange={setCount} style={{ width: '70px' }} />
+          <NumInput value={count} min={1} max={20} onChange={setCount} style={{ width: '70px' }} aria-label="How many" />
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+        <div style={field}>
           <label style={label}>Init. modifier</label>
-          <NumInput value={bonus} min={-10} max={30} onChange={setBonus} style={{ width: '80px' }} />
+          <NumInput value={bonus} min={-10} max={30} onChange={setBonus} style={{ width: '80px' }} aria-label="Initiative modifier" />
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+        <div style={field}>
           <label style={label}>Initiative</label>
-          <NumInput allowEmpty value={initiative} min={-99} max={999} onChange={setInitiative} placeholder="roll" style={{ width: '80px' }} />
+          <NumInput allowEmpty value={initiative} min={-99} max={999} onChange={setInitiative} placeholder="roll" style={{ width: '80px' }} aria-label="Initiative" />
         </div>
-        <button type="submit" className="btn btn-primary" disabled={!name.trim()}>Add</button>
+        {mode === 'monster' ? (
+          <>
+            <div style={field}>
+              <label style={label}>HP</label>
+              <select value={hpMode} onChange={(e) => setHpMode(e.target.value)} aria-label="HP mode">
+                <option value="average">Average{picked ? ` (${picked.monster.hp})` : ''}</option>
+                <option value="roll">Roll{picked?.monster.hpFormula ? ` (${picked.monster.hpFormula})` : ''}</option>
+              </select>
+            </div>
+            <div style={{ ...field, fontSize: '13px', paddingBottom: '8px' }}>
+              <label style={label}>AC</label>
+              <span>{picked ? picked.monster.ac : '—'}</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div style={field}>
+              <label style={label}>HP</label>
+              <NumInput allowEmpty value={hp} min={0} max={9999} onChange={setHp} placeholder="–" style={{ width: '70px' }} aria-label="HP" />
+            </div>
+            <div style={field}>
+              <label style={label}>AC</label>
+              <NumInput allowEmpty value={ac} min={0} max={99} onChange={setAc} placeholder="–" style={{ width: '60px' }} aria-label="AC" />
+            </div>
+          </>
+        )}
+        <button type="submit" className="btn btn-primary" disabled={!name.trim() || (mode === 'monster' && !picked)}>Add</button>
       </div>
       <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '8px' }}>
         Leave Initiative empty to roll it. A group shares one roll.
@@ -113,6 +234,7 @@ export default function InitiativeTracker({ campaignId, encounter, onEncounter, 
   const { rollDice3D, rolling } = useDice();
   const [busy, setBusy] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [overlayRef, setOverlayRef] = useState(null); // hooks stay above the early return below
 
   const run = async (request) => {
     setBusy(true);
@@ -145,6 +267,15 @@ export default function InitiativeTracker({ campaignId, encounter, onEncounter, 
   const inFight = new Set(combatants.filter(c => c.kind === 'player').map(c => c.playerName));
   const benched = (players || []).filter(p => p?.characterName && !inFight.has(p.playerName));
   const waiting = combatants.filter(c => c.initiative === null).length;
+  const showHp = encounterSupportsHp(combatants);
+  const setHpFor = (c, value) => {
+    if (value === (c.hp ?? null)) return; // focus + blur without a change
+    // Never send a cleared box (the box uses revertOnEmpty, so it shows the HP again): HP null is dropped
+    // from the encounter, and if no creature had HP or AC left, encounterSupportsHp would turn false and
+    // hide every HP box for good.
+    if (value === null) return;
+    run(encounterApi.update(campaignId, c._id, { hp: value }));
+  };
 
   // A player's own roll uses the 3D dice and lands in the shared roll log; the DM rolling for a
   // creature (or on a player's behalf) is a quiet d20.
@@ -208,7 +339,9 @@ export default function InitiativeTracker({ campaignId, encounter, onEncounter, 
                 canEdit={isDm || isMine} canRemove={isDm} rolling={rolling || busy}
                 onSet={(v) => setFor(c, v)} onRoll={() => rollFor(c)}
                 onRemove={() => run(encounterApi.remove(campaignId, c._id))}
-                onEndTurn={() => run(encounterApi.next(campaignId, currentId))} />
+                onEndTurn={() => run(encounterApi.next(campaignId, currentId))}
+                dmCreature={isDm && c.kind === 'npc'} showHp={showHp}
+                onHp={(v) => setHpFor(c, v)} onStatBlock={() => setOverlayRef(c.monsterRef)} />
             );
           })}
         </div>
@@ -227,6 +360,7 @@ export default function InitiativeTracker({ campaignId, encounter, onEncounter, 
       )}
 
       {isDm && <AddCreatureForm onAdd={(body) => run(encounterApi.add(campaignId, body))} />}
+      {overlayRef && <MonsterOverlay monsterRef={overlayRef} onClose={() => setOverlayRef(null)} />}
     </div>
   );
 }

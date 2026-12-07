@@ -312,3 +312,56 @@ test('an unexpected error is a generic 500', async (t) => {
   assert.deepEqual(r.data, { error: 'Server error' });
   assert.equal(r.buf.toString().includes('secret detail'), false);
 });
+
+test('encounter creatures carry hp, maxHp, ac and a monster reference — never monster data', async (t) => {
+  const { call, close } = await fresh();
+  t.after(close);
+  const id = (await call('POST', '/', { name: 'Hp', dmName: 'DM', players: [{ playerName: 'DM', role: 'dm' }] })).data._id;
+  await call('PUT', `/${id}/sheets`, sheetBody({ playerName: 'DM', characterId: 'local-2-dm', characterName: 'Grim', link: true }));
+  await call('POST', `/${id}/encounter/start`, {});
+  const npcs = (r) => r.data.combatants.filter(c => c.kind === 'npc');
+  const byName = (r, n) => r.data.combatants.find(c => c.name === n);
+
+  const r = await call('POST', `/${id}/encounter/combatants`, {
+    name: 'Goblin', count: 3, initiative: 14, bonus: 2, hp: [5, 7, 9], ac: 15, monsterRef: { edition: '2014', key: 'goblin' },
+  });
+  assert.equal(r.status, 200);
+  const gobs = ['Goblin 1', 'Goblin 2', 'Goblin 3'].map(n => byName(r, n));
+  assert.deepEqual(gobs.map(g => g.hp), [5, 7, 9]);
+  assert.deepEqual(gobs.map(g => g.maxHp), [5, 7, 9]);
+  for (const g of gobs) {
+    assert.equal(g.ac, 15);
+    assert.equal(g.initiative, 14);
+    assert.deepEqual(g.monsterRef, { edition: '2014', key: 'goblin' });
+  }
+
+  const two = await call('POST', `/${id}/encounter/combatants`, { name: 'Wolf', count: 2, hp: 7 });
+  for (const n of ['Wolf 1', 'Wolf 2']) assert.deepEqual([byName(two, n).hp, byName(two, n).maxHp], [7, 7]);
+
+  const short = await call('POST', `/${id}/encounter/combatants`, { name: 'Rat', count: 3, hp: [5] });
+  assert.equal(byName(short, 'Rat 1').hp, 5);
+  assert.equal('hp' in byName(short, 'Rat 2'), false);
+  assert.equal('hp' in byName(short, 'Rat 3'), false);
+
+  const long = await call('POST', `/${id}/encounter/combatants`, { name: 'Bat', count: 2, hp: [1, 2, 3, 4] });
+  assert.deepEqual(['Bat 1', 'Bat 2'].map(n => byName(long, n).hp), [1, 2]);
+  assert.equal(long.data.combatants.filter(c => c.name.startsWith('Bat')).length, 2);
+
+  const badRef = await call('POST', `/${id}/encounter/combatants`, { name: 'Imp', monsterRef: { edition: 'mm', key: 'x' } });
+  assert.equal('monsterRef' in byName(badRef, 'Imp'), false);
+
+  const plain = await call('POST', `/${id}/encounter/combatants`, { name: 'Bandit' });
+  assert.deepEqual(Object.keys(byName(plain, 'Bandit')).sort(), ['_id', 'bonus', 'initiative', 'kind', 'name', 'playerName']);
+
+  const g1 = byName(r, 'Goblin 1');
+  const p1 = await call('PATCH', `/${id}/encounter/combatants/${g1._id}`, { hp: 3 });
+  assert.equal(byName(p1, 'Goblin 1').hp, 3);
+  assert.equal(byName(p1, 'Goblin 1').maxHp, 5);
+  const p2 = await call('PATCH', `/${id}/encounter/combatants/${g1._id}`, { ac: 200 });
+  assert.equal(byName(p2, 'Goblin 1').ac, 99);
+
+  const player = p2.data.combatants.find(c => c.kind === 'player');
+  const p3 = await call('PATCH', `/${id}/encounter/combatants/${player._id}`, { hp: 5 });
+  assert.equal('hp' in p3.data.combatants.find(c => c._id === player._id), false);
+  assert.ok(npcs(p3).length >= 9);
+});

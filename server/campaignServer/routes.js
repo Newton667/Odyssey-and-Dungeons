@@ -331,7 +331,9 @@ function createCampaignRouter(store) {
     c.encounter = { active: false, round: 0, currentId: '', startedAt: null, combatants: [] };
   }));
 
-  // Add creatures: { name, count?, initiative?, bonus? } — a group shares one initiative.
+  // Add creatures: { name, count?, initiative?, bonus?, hp?, ac?, monsterRef? } — a group shares one
+  // initiative. `hp` is a number for every copy or a per-copy array (missing copies stay unset);
+  // maxHp starts equal to hp. monsterRef is only a pointer { edition, key } — no monster data.
   // Or put a member's character (back) into the fight: { playerName }.
   router.post('/:id/encounter/combatants', sendEncounter((c, req) => {
     const enc = c.encounter;
@@ -348,12 +350,20 @@ function createCampaignRouter(store) {
     const names = init.npcNames(body.name, body.count, enc.combatants.map(x => x.name));
     if (enc.combatants.length + names.length > init.MAX_COMBATANTS) throw new HttpError(400, 'Too many combatants.');
     let order = nextOrder(enc);
-    for (const name of names) {
-      enc.combatants.push(withId({ name, kind: 'npc', playerName: '', initiative: init.cleanInitiative(body.initiative), bonus: init.cleanBonus(body.bonus), order: order++ }));
-    }
+    const ac = init.cleanAc(body.ac);
+    const monsterRef = init.cleanMonsterRef(body.monsterRef);
+    names.forEach((name, i) => {
+      const hp = init.cleanHp(Array.isArray(body.hp) ? body.hp[i] : body.hp);
+      enc.combatants.push(withId({
+        name, kind: 'npc', playerName: '', initiative: init.cleanInitiative(body.initiative), bonus: init.cleanBonus(body.bonus), order: order++,
+        ...(hp !== null && { hp, maxHp: hp }),
+        ...(ac !== null && { ac }),
+        ...(monsterRef && { monsterRef }),
+      }));
+    });
   }));
 
-  // Change a combatant: { initiative?, name?, bonus? }
+  // Change a combatant: { initiative?, name?, bonus?, hp?, maxHp?, ac? } (hp/maxHp/ac: creatures only)
   router.patch('/:id/encounter/combatants/:cid', sendEncounter((c, req) => {
     const cb = c.encounter && c.encounter.active ? (c.encounter.combatants || []).find(x => x._id === req.params.cid) : null;
     if (!cb) throw new HttpError(404, 'Combatant not found');
@@ -361,6 +371,11 @@ function createCampaignRouter(store) {
     if (body.initiative !== undefined) cb.initiative = init.cleanInitiative(body.initiative);
     if (body.bonus !== undefined) cb.bonus = init.cleanBonus(body.bonus);
     if (body.name !== undefined && init.cleanName(body.name)) cb.name = init.cleanName(body.name);
+    if (cb.kind === 'npc') {
+      if (body.hp !== undefined) cb.hp = init.cleanHp(body.hp);
+      if (body.maxHp !== undefined) cb.maxHp = init.cleanHp(body.maxHp);
+      if (body.ac !== undefined) cb.ac = init.cleanAc(body.ac);
+    }
   }));
 
   router.delete('/:id/encounter/combatants/:cid', sendEncounter((c, req) => {

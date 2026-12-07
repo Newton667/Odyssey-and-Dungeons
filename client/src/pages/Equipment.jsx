@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useDice } from '../context/DiceContext';
 import { queryLocalEquipment } from '../data/localDataService';
-import { readHomebrew, matchesEquipCategory } from '../utils/homebrew';
+import { readHomebrew, matchesEquipCategory, EQUIPMENT_TYPES } from '../utils/homebrew';
 
 const CATEGORIES = [
   { value: '', label: 'All' },
@@ -100,7 +100,7 @@ export default function Equipment() {
     setItems(data);
     setLoading(false);
     // Load homebrew equipment (normalised on read by utils/homebrew.js)
-    let hb = readHomebrew({ notType: 'spell' });
+    let hb = readHomebrew({ types: EQUIPMENT_TYPES });
     if (filter.search) hb = hb.filter(i => i.name?.toLowerCase().includes(filter.search.toLowerCase()));
     if (filter.category) hb = hb.filter(i => matchesEquipCategory(i, filter.category));
     if (filter.rarity) hb = hb.filter(i => i.rarity === filter.rarity);

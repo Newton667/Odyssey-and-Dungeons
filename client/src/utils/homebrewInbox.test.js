@@ -52,10 +52,22 @@ describe('mergeInboxEntries', () => {
   it('rejects what a share code would reject, reports it once, and marks it seen', () => {
     const r = mergeInboxEntries([], [entry('bad', { type: 'vehicle', name: 'Cart' })], {}, opts());
     expect(r.changed).toBe(false);
-    expect(r.rejected).toEqual([{ id: 'bad', name: 'Cart', error: 'type must be one of weapon, armor, item, ammo, spell (got "vehicle")' }]);
+    expect(r.rejected).toEqual([{ id: 'bad', name: 'Cart', error: 'type must be one of weapon, armor, item, ammo, spell, monster (got "vehicle")' }]);
     const noName = mergeInboxEntries([], [entry('nn', { type: 'item', name: '  ' })], {}, opts());
     expect(noName.rejected[0].error).toBe('it needs a name.');
     expect(r.seen).toEqual({ bad: 'h1' });
+  });
+
+  it('imports a valid monster', () => {
+    const monster = {
+      type: 'monster', name: 'Bog Hag Test', creatureType: 'fey', ac: 14, hp: 30, cr: 2,
+      abilities: { str: 14, dex: 12, con: 14, int: 12, wis: 13, cha: 14 },
+      actions: [{ name: 'Claw', desc: 'Melee Weapon Attack: +4 to hit.' }],
+    };
+    const r = mergeInboxEntries([], [entry('m', monster)], {}, opts());
+    expect(r.changed).toBe(true);
+    expect(r.added).toEqual(['Bog Hag Test']);
+    expect(r.list[0]).toMatchObject({ type: 'monster', _inboxId: 'm', creatureType: 'fey' });
   });
 
   it('imports an incomplete item but lists what is missing', () => {

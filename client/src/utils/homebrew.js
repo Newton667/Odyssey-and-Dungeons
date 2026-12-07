@@ -7,6 +7,10 @@
 // what lands in a pasted spell description, so "Copy Share Code" silently did
 // nothing for most spells.
 
+// `.js` extension on purpose: plain Node loads this module (scripts/homebrew-inbox-check.mjs),
+// and monsters.js must stay import-free for the same reason.
+import { normalizeMonster, validateMonster } from './monsters.js';
+
 /**
  * Encode any JSON-serialisable value as a UTF-8-safe base64 share code.
  * Chunked so a large item does not blow the `String.fromCharCode` argument limit.
@@ -54,7 +58,12 @@ export function decodeShareCode(code) {
 
 const STORAGE_KEY = 'ond-homebrew';
 
-export const HOMEBREW_TYPES = ['weapon', 'armor', 'item', 'ammo', 'spell'];
+export const HOMEBREW_TYPES = ['weapon', 'armor', 'item', 'ammo', 'spell', 'monster'];
+
+// The kinds that belong in an inventory. Equipment readers ask for exactly these
+// (`readHomebrew({ types: EQUIPMENT_TYPES })`), so a new homebrew type — monsters — can never
+// appear in an equipment list by default.
+export const EQUIPMENT_TYPES = ['weapon', 'armor', 'item', 'ammo'];
 
 export const WEAPON_SUBS = ['Simple Melee', 'Simple Ranged', 'Martial Melee', 'Martial Ranged'];
 export const ARMOR_SUBS = ['Light', 'Medium', 'Heavy', 'Shield'];
@@ -74,6 +83,14 @@ export const TYPE_FIELDS = {
     // Read by CharacterSheet.jsx's spell side panel. The form has no control for it, but an
     // imported share code can carry it — without this, pruneToType drops it on first re-save.
     'aoeDetails'],
+  // Monster schema (utils/monsters.js). The creature type is `creatureType`, never `type`.
+  // `origin: 'mm2014-local'` marks a copy made from the user's own Monster Manual import, which
+  // must never get a share code — it has to survive a re-save, so it is listed here.
+  monster: [...COMMON, 'key', 'edition', 'source', 'size', 'creatureType', 'subtype', 'alignment',
+    'ac', 'acNote', 'hp', 'hpFormula', 'speed', 'abilities', 'initiative', 'saves', 'skills',
+    'vulnerabilities', 'resistances', 'immunities', 'conditionImmunities', 'senses', 'sensesText',
+    'passivePerception', 'languages', 'cr', 'xp', 'xpInLair', 'pb', 'traits', 'actions',
+    'bonusActions', 'reactions', 'legendaryActions', 'legendaryUses', 'gear', 'forms', 'origin'],
 };
 
 // `_inboxId` ties a record to its homebrew-inbox file (utils/homebrewInbox.js), so it must survive a re-save.
@@ -106,6 +123,7 @@ export function readHomebrew(opts = {}) {
   }
   if (opts.type) out = out.filter(i => i.type === opts.type);
   if (opts.notType) out = out.filter(i => i.type !== opts.notType);
+  if (Array.isArray(opts.types)) out = out.filter(i => opts.types.includes(i.type));
   return out;
 }
 
@@ -173,6 +191,12 @@ export function normalizeHomebrewItem(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (!HOMEBREW_TYPES.includes(raw.type)) return null;
   if (typeof raw.name !== 'string' || !raw.name.trim()) return null;
+
+  // Monsters get none of the equipment coercions below (their `ac`/`bonus` mean other things).
+  if (raw.type === 'monster') {
+    const m = normalizeMonster(raw);
+    return m && { ...raw, ...m, type: 'monster', homebrew: true, source: 'Homebrew', key: raw._id ?? m.key };
+  }
 
   const attunement = !!(raw.attunement ?? raw.requiresAttunement);
   return {
@@ -264,6 +288,11 @@ export function validateHomebrew(item) {
     if (toStrArray(it.components).includes('M') && !String(it.materialComponent || '').trim()) {
       warnings.materialComponent = 'Material component text is usually worth filling in';
     }
+  } else if (it.type === 'monster') {
+    // validateMonster returns message lists; each message is its own key here.
+    const v = validateMonster(it);
+    for (const e of v.errors) if (!/^Name is required/.test(e)) errors[e] = e;
+    for (const w of v.warnings) warnings[w] = w;
   }
 
   return { ok: Object.keys(errors).length === 0, errors, warnings };

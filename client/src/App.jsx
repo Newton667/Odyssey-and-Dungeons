@@ -14,6 +14,7 @@ import CampaignView from './pages/CampaignView';
 import SharedSheet from './pages/SharedSheet';
 import Spells from './pages/Spells';
 import Equipment from './pages/Equipment';
+import Monsters from './pages/Monsters';
 import Homebrew from './pages/Homebrew';
 import Settings from './pages/Settings';
 
@@ -61,6 +62,7 @@ export default function App() {
               <Route path="/campaigns/:id/sheet/:sheetId" element={<SharedSheet />} />
               <Route path="/spells" element={<Spells />} />
               <Route path="/equipment" element={<Equipment />} />
+              <Route path="/monsters" element={<Monsters />} />
               <Route path="/homebrew" element={<Homebrew />} />
               <Route path="/settings" element={<Settings />} />
             </Routes>

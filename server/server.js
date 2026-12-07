@@ -11,6 +11,7 @@ process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', 
 
 const characterRoutes = require('./routes/characters');
 const homebrewInboxRoutes = require('./routes/homebrewInbox');
+const localMonstersRoutes = require('./routes/localMonsters');
 const { originAllowed, requireLocal } = require('./localOnly');
 const { createConnectionStore, createConnectionRouter } = require('./campaignConnection');
 const { createCampaignProxy } = require('./campaignProxy');
@@ -94,6 +95,9 @@ app.use('/api/campaign-host', requireLocal, createHostRouter({
 }));
 // Files Claude (or anyone) drops into data/homebrew-inbox/ — the Homebrewer page imports them.
 app.use('/api/homebrew-inbox', homebrewInboxRoutes);
+// Monsters imported from the user's own Monster Manual PDF (gitignored, scripts/monsters/import-mm2014.mjs):
+// this computer only, never the campaign server.
+app.use('/api/local-monsters', requireLocal, localMonstersRoutes);
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', version: APP_VERSION });

@@ -206,6 +206,31 @@ Every open sheet tab and every open editor holds its own copy of the character i
 - **Editor save (`CharacterEdit.jsx`).** Save merges three ways: `mergeEditorForm(formBase, form, editFormFromChar(latest))`. A field the user changed keeps the form value; every other field comes from the copy stored **now**. `formBase` is the form as last loaded or saved. A new field must be added to `editFormFromChar` (the form is the save body).
 - **Editor Lv Up only changes the form.** Leaving with an unsaved level asks first (`unsavedLevelWarning`, plus `beforeunload`). The navbar links are not guarded: `BrowserRouter` has no `useBlocker`.
 
+## Monster data: SRD ships, the Monster Manual never does
+- **SRD monsters are generated.** `client/src/data/monsters-2014.json` / `monsters-2024.json` come from pinned, sha256-checked sources through `scripts/monsters/build-srd-monsters.mjs`. Never hand-edit them; change the converter and re-run. Upstream transcription slips are fixed in the converter: 2014 XP that disagrees with the CR table is set to `XP_BY_CR`, and `SOURCE_FIXES` pins each checked correction (missing Perception skills, wrong passive Perception, a stray save). `consistencyWarnings` reports any new passive-Perception or save mismatch at build time. `node scripts/monsters/build-srd-monsters.mjs --check` fails on any difference. The attribution text (`SRD_ATTRIBUTION`, `MONSTERS-LICENSE.md`, the README) must stay verbatim.
+- **The user's own Monster Manual PDF** is read only by `scripts/monsters/import-mm2014.mjs`, which writes only into the gitignored `server/data/local-monsters/`. That data reaches the browser only through the `requireLocal` route `/api/local-monsters` → `loadLocalMonsters()`.
+  - **Never `import` it, and never `import.meta.glob` it, into the client.** It would land in `client/dist`, which `server.js` serves to the LAN without auth, and a static import breaks the build when the file is missing.
+  - Never mount the route on the campaign server.
+- **Never commit Monster Manual text**, not even as a test fixture. Parser fixtures are synthetic: invented creatures, starting with "Synthetic test text written for OND; not from any book." Never quote it in Docs, CHANGELOG, commit messages, Discord.md or code comments. Refer to entries by page, name and counts only. Debug output goes to `os.tmpdir()` or `server/data/local-monsters/`.
+- **Run `node scripts/monsters/check-no-local-mm.mjs` before committing** anything in this area. It looks for every sentence of 40+ characters from the import (feature text and descriptions of **all** entries, the hidden SRD duplicates included, plus the raw text of failed blocks in `mm2014-report.md`) in `client/dist`, in tracked and committable files and in the staged diff. It also matches 8-word shingles: words lower-cased, any word with a digit as `#`, PDF hyphen breaks joined, stat-line-only shingles ignored. A file is flagged for a run of 3 consecutive matching shingles (10+ words), which catches a clause copied out of a long run-on passage or a cleaned-up hyphenated line. Shingles that also occur in the SRD text, rendered as full stat blocks (`statBlockText`), are exempt. It skips passages that SRD 5.1/5.2 prints word for word (many MM features are SRD text; `SRD_BOILERPLATE` covers SRD wording OND writes itself, such as the legendary-actions intro) and decodes JSON escapes first. A monster typed in by hand from the report is ordinary homebrew, without `origin`, and can be share-coded.
+- MM-derived homebrew (`customizeMonster` of a local entry → `origin: 'mm2014-local'`) cannot be share-coded (`canShareMonster`). The initiative tracker sends only name/HP/AC and `{ edition: 'mm2014', key }`.
+- **The importer is heuristic.** The PDF's text layer drops some names, ability cells and the ACTIONS / LEGENDARY ACTIONS headings, and is noisy. A block that cannot be read is written to the report for hand entry, never guessed. A nameless block counts as an SRD duplicate only when its AC, HP and all six scores match exactly one SRD 5.1 monster. Guessing the name from a nearby heading was measured (right in 10 of 66 checkable cases) and rejected.
+
+## Key a reusable form by its opening, never by its title
+The Monsters page keeps one `MonsterForm` open and replaces its `initial` and `base` when another monster is opened. `MonsterForm` takes `initial` once (`useState(initial)`), so its `key` must change on every opening. It used to be keyed by the title (`Customize ${name}`), which 293 names share across the two editions. Customizing a second monster with the same name then kept the first form's contents while `base` changed underneath it, and could save Monster Manual text without its `origin`, making it share-codable. Open the editor with `setEditor((prev) => openEditor(prev, fields))` and key the form by `editor.seq`.
+
+## A homebrew monster's creature type is `creatureType`
+On homebrew records `type` is the homebrew type (`'monster'`), so the creature type (beast, dragon, …) is stored as `creatureType`, on SRD records too. Filtering or displaying `m.type` on a monster gives `'monster'` or `undefined`.
+
+## Equipment readers ask for `types: EQUIPMENT_TYPES`
+`ond-homebrew` now holds monsters too. Anything that treats homebrew as equipment (the Equipment page, the character sheet's inventory and its add-item search) must read `readHomebrew({ types: EQUIPMENT_TYPES })`, an allowlist, never "everything except spells". `buildShare` likewise allows only `[...EQUIPMENT_TYPES, 'spell']`, so a monster can never reach the campaign server inside a shared sheet. A new homebrew type is therefore invisible to those readers until it is deliberately added.
+
+## `monsters.js` stays import-free
+`utils/monsters.js` is imported by `homebrew.js` as `./monsters.js` (with the extension), and plain Node loads `homebrew.js` and the monster scripts. An extensionless import, or any import at all, in `monsters.js` breaks `scripts/homebrew-inbox-check.mjs` and the converters. Gate: `rg -n "^import" client/src/utils/monsters.js` must be empty.
+
+## 2014 multi-entry AC: the highest non-conditional entry
+Some 5e-bits 2014 records list several AC entries (armour, natural armour, a spell-dependent value). The converter picks the highest entry that has no condition (Azer → 17), and `acNote` names the armour / natural armour behind it. Taking the first entry gives wrong ACs.
+
 ## Critical Bugs (Fixed) — Don't Reintroduce These
 
 ### 1. Widget Component Inside Render (FOCUS LOSS BUG)
@@ -381,6 +406,7 @@ The navbar had the same failure (`⚙ Settings` clipped, document overflowing 18
 - A fixed-height, non-wrapping bar (`height: 72px`, no `flexWrap`) will clip rather than reflow. Give it either `flexWrap` or viewport-scaled spacing.
 - `whiteSpace: 'nowrap'` on a label plus `flexWrap` on its container is the pair that works; `nowrap` alone just moves the overflow.
 - `minWidth: 0` lets a flex child shrink **below its content** — good for a text block that should wrap, wrong for a row of buttons, where it produces overlap.
+- `scrollWidth` alone missed a clipped link: `.nav-links` scrolls (scrollbar hidden), so a link can be cut off inside it while the document has no overflow. When the Monsters link was added, the check also compares each `.nav-links` child's `getBoundingClientRect()` with the container's own rect (zero hidden overflow at 10 widths), and the link padding/font now scale too (`clamp(8px, 1.09375vw, 14px)` / `clamp(14px, 1.25vw, 16px)`).
 - Verify by measuring **and** by eye, in the state a real user is in (conditional links present, on a page where they render). `document.body.scrollWidth` must equal `document.documentElement.clientWidth`, and no element's `getBoundingClientRect().right` may exceed it. Check the breakpoint boundaries too — the width *just above* a `max-width` media query is the worst case, since everything it hides is back.
 - **Rect maths alone gives false positives** once a scroll container is involved: a child scrolled out of an `overflow-x: auto` row still reports an unclipped rect that appears to overlap its neighbours, while painting nothing. Confirm with a screenshot before believing an overlap.
 
@@ -452,6 +478,7 @@ In dev mode, the Vite dev server proxies `/api/*` requests to `localhost:3001`. 
 - `ond-tab-{charId}` — Last active character-sheet tab, per character (`actions`, `spells`, `inventory`, `features`, `subclass`, `progression`, `background`, `notes`); an unknown value falls back to `actions` (`shownTab`) instead of rendering an empty panel
 - `ond-last-character` — Last viewed character ID
 - `ond-dice-force` — Dice throw force level (1-4, default 2)
+- `ond-monster-edition` — The Monsters page / initiative picker edition switch (`'2014'` | `'2024'`, default `'2014'`; `utils/monsters.js` `MONSTER_EDITION_KEY`). Independent of any character's ruleset
 - `ond-player-name` — Player display name used for campaign join / roll-log attribution. **It is the player's whole identity in a campaign** (no accounts): the campaign's `players[].playerName`, the shared sheet and the initiative combatant are all matched by this exact string
 
 ### Heavy Armor AC

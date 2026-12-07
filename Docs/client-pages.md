@@ -1,7 +1,7 @@
 # Client Pages Reference
 
 ## Home.jsx (~185 lines)
-Landing page with navigation cards to Characters, Spells, Equipment, etc.
+Landing page with navigation cards to Characters, Spells, Equipment, Monsters, etc.
 - Shows app version from `client/src/version.js` (bottom right, styled as accent badge)
 - "Check Updates" button fetches from GitHub and offers to pull latest
 - "Changelog" button opens modal overlay with full version history (rendered from CHANGELOG.md via Vite `?raw` import, Unreleased section and HTML comments stripped)
@@ -136,6 +136,7 @@ Custom content creator.
 - All data saved to localStorage (`ond-homebrew` key)
 - **Homebrew inbox.** On open and every 4 s while the tab is visible (`INBOX_POLL_MS`), `syncHomebrewInbox()` (`utils/homebrewInbox.js`) pulls `GET /api/homebrew-inbox` and merges new/changed files into `ond-homebrew`; a change bumps `inboxRev`, which re-runs `load()` with the current filter and search. A gold banner lists what was added / updated / incomplete / rejected until dismissed, and a red line lists inbox files that couldn't be read. An offline server or one without the route is silently ignored. Items show "by Claude" unless the file sets `createdBy`. Duplicate and the share code drop `_inboxId`, so a copy is the user's own
 - Homebrew items appear in Spells/Equipment browsers, the character sheet, and the character editor's spell override search
+- **Monsters are not listed here.** `load()` drops `type: 'monster'` and shows "Homebrew monsters are on the Monsters page" with a link to `/monsters?source=homebrew` (and the count). Importing a monster share code here says so too, and an inbox notice for a monster adds "(on the Monsters page)"
 
 **Spell fields:** Level, school, casting time, range, duration, damage type, attack type (melee/ranged), saving throw (STR-CHA) + save effect, concentration, ritual, AOE (shape + size), components (V/S/M + material), classes (multi-select), damage formula + scaling, higher levels description
 
@@ -147,6 +148,16 @@ Properties are the ten real PHB entries (Ammunition, Finesse, Heavy, Light, Load
 **Item/Gear fields:** Subcategory (Adventuring Gear/Potion/Scroll/Wondrous Item/etc.), magical, attunement
 
 **Ammo fields:** Ammo type, stack size, bonus, magical, extra damage formula. Stack size now sets the starting count on the sheet (via `defaultAmmoCount`, unless the item name carries its own `(N)`), and the extra damage dice are added to the weapon's damage roll.
+
+## Monsters.jsx (~375 lines)
+The monster database (`/monsters`, Navbar "Monsters", a Home card).
+- **Edition switch** 2014 (SRD 5.1) / 2024 (SRD 5.2): `EditionToggle` (`components/EditionToggle.jsx`), stored in `ond-monster-edition`. It belongs to the page, not to a character's ruleset (no character in context). Loads the edition with `loadMonsters` (lazy chunk) and merges homebrew made for both editions or this one (`monstersForEdition`).
+- **Filters:** search (literal), creature type, size, CR min/max, source (`all` / `srd` / `homebrew`, plus "MM 2014 (local)" when local entries exist), sort by name or CR. `?source=` preselects the source (the Homebrewer links `?source=homebrew`); `?edit=<id>` opens a homebrew monster in the form.
+- **Rows** expand to `MonsterStatBlock`. Actions: SRD and local rows offer **Customize** (a homebrew copy, " (custom)"). Homebrew rows offer Edit, Duplicate, **Share code** and Delete. Share is disabled, with a tooltip, for a copy made from a local MM entry (`canShareMonster`). **New Monster** and **Import** (share code) are at the top. The form is `MonsterForm`, and saving goes through `utils/homebrew.js` (`readHomebrewRaw` → `upsertHomebrewRecord` → `pruneToType`).
+- **Homebrew inbox:** one `syncHomebrewInbox()` on mount (the Homebrewer is the page that polls).
+- **Local MM entries** (2014 only, when `loadLocalMonsters()` returns any): "MM 2014 (local)" badge (own colour, tooltip), a "check" marker on rows whose import produced `parseWarnings` (the stat block lists them), and a footer line saying they come from the user's own copy and are never uploaded.
+- **Footer:** both SRD attribution statements and the changes note (`SRD_ATTRIBUTION`, `MONSTER_CHANGES_NOTE`).
+- Module-level components: `MonsterActions`, `MonsterRow`.
 
 ## Campaigns.jsx (~270 lines)
 Campaign list page, plus hosting / joining a campaign server.
@@ -167,7 +178,7 @@ Single campaign page. Tabs: **Players, Initiative, Rolls, Sessions, Notes** — 
 - **Players tab** — a `PlayerCard` per member, filled from the *shared sheet summary* (portrait, level, class, HP + temp HP, AC, initiative modifier, passive Perception, conditions, "Updated 3 min ago"). **View Sheet** opens `SharedSheet`; on your own card it is **Open My Sheet** (your real character). Your own card also has Link / Change Character, Stop Sharing and (non-DM) Leave Campaign with an inline confirm.
 - **Link = share.** Picking a character uploads its copy (`shareCharacter(…, { link: true })` — the only place that links) and writes `campaignId` onto the local character (`setLocalCampaignLink`). The picker offers this browser's characters first; a server-backup copy only for a character this browser has never opened.
 - **Keeps your copy current:** while the page is open, an effect re-uploads your linked character when the local one is newer than the shared one (`needsReshare`) or nothing is shared yet — which is also what brings a character linked before sheet sharing existed up to date — and makes sure the local character carries `campaignId`.
-- **Initiative tab** — `components/InitiativeTracker.jsx` (see client-components.md). A red dot on the tab while an encounter runs.
+- **Initiative tab** — `components/InitiativeTracker.jsx` (see client-components.md). A red dot on the tab while an encounter runs. The DM adds creatures from the monster list (2014/2024 SRD, homebrew, local MM in 2014) or by hand, and sees AC, editable HP and the stat block.
 - **Rolls tab** — shared roll log; each entry's portrait comes from the roller's shared sheet.
 - **Not a member yet:** a banner with "Join as <name>".
 - Module-level sub-components: `Portrait` (image with a fall-back initial), `Stat`, `PlayerCard`, `LinkCharacterBtn`.

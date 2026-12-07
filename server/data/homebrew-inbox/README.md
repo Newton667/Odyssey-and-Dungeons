@@ -19,6 +19,7 @@ type, as the page enforces them:
 | `ammo` | `ammoType` |
 | `item` | — |
 | `spell` | `level` (0-9), `school`; `scaling` only on levelled spells |
+| `monster` | `name`, `ac` (1-30), `hp` (1-9999), `abilities` (`str`…`cha`, each 1-30), `cr` (0, 0.125, 0.25, 0.5, 1-30). The creature type goes in `creatureType`, **not** `type` (`type` is `"monster"`). Shows up on the Monsters page, not the Homebrewer. |
 
 Common fields: `name`, `description`, `rarity` (common / uncommon / rare / very-rare / legendary /
 artifact), `cost`, `weight`, `magical`, `attunement`, `bonus` (+N magic bonus). Weapon
@@ -39,5 +40,34 @@ artifact), `cost`, `weight`, `magical`, `attunement`, `bonus` (+N magic bonus). 
   "magical": true,
   "bonus": 1,
   "description": "A longsword whose edge glows like a coal."
+}
+```
+
+A monster (schema: `client/src/utils/monsters.js`). `edition` is `"2014"`, `"2024"` or left out
+(shown under both). Features are `{ name, desc }`, optionally with `attackBonus`,
+`damage: [{ dice, type }]`, `dc: { ability, value, success }` and `usage`
+(`{ kind: "recharge", min: 5 }`, `{ kind: "perDay", times: 3 }`):
+
+```json
+{
+  "type": "monster",
+  "name": "Bog Hag",
+  "creatureType": "fey",
+  "size": "Medium",
+  "alignment": "neutral evil",
+  "ac": 14,
+  "acNote": "natural armor",
+  "hp": 33,
+  "hpFormula": "6d8+6",
+  "speed": { "walk": 30, "swim": 30 },
+  "abilities": { "str": 14, "dex": 12, "con": 12, "int": 11, "wis": 13, "cha": 14 },
+  "skills": { "stealth": 3 },
+  "senses": { "darkvision": 60 },
+  "passivePerception": 11,
+  "languages": "Common, Sylvan",
+  "cr": 2,
+  "xp": 450,
+  "traits": [{ "name": "Mire Stride", "desc": "The hag ignores difficult terrain made of mud or water." }],
+  "actions": [{ "name": "Claw", "desc": "Melee Weapon Attack: +4 to hit, reach 5 ft., one target. Hit: 6 (1d8 + 2) slashing damage.", "attackBonus": 4, "damage": [{ "dice": "1d8+2", "type": "slashing" }] }]
 }
 ```

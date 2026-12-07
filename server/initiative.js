@@ -2,12 +2,19 @@
 // access) so the rules are testable: `node --test server/initiative.test.js`.
 //
 // An encounter is { active, round, currentId, combatants: [{ _id, name, kind, playerName,
-// initiative, bonus, order }] }. Whose turn it is is stored as a combatant ID, never an index:
+// initiative, bonus, order, hp?, maxHp?, ac?, monsterRef? }] } (the last four: creatures only). Whose turn it is is stored as a combatant ID, never an index:
 // people join, leave and re-roll mid-fight, and an index would then point at somebody else.
 
 const MAX_NAME = 60;
 const MAX_GROUP = 20;
 const MAX_COMBATANTS = 100;
+const MAX_HP = 9999;
+const MAX_AC = 99;
+// A creature's stat block is looked up on each player's own machine from this pointer; the
+// campaign server never stores monster data, only { edition, key }.
+// 'mm2014' = an entry from the DM's own local Monster Manual import (resolved on the DM's machine only).
+const MONSTER_REF_EDITIONS = ['2014', '2024', 'homebrew', 'mm2014'];
+const MAX_REF_KEY = 80;
 
 const idOf = (c) => String(c && c._id !== undefined && c._id !== null ? c._id : '');
 
@@ -27,6 +34,28 @@ function cleanBonus(v) {
 
 function cleanName(v) {
   return typeof v === 'string' ? v.trim().slice(0, MAX_NAME) : '';
+}
+
+/** Whole number clamped to 0..max; blank, boolean or non-finite → null ("not set"). */
+function cleanWhole(v, max) {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(max, Math.trunc(n)));
+}
+
+/** A creature's current or max HP → 0..9999, or null. 0 is a real value (down). */
+const cleanHp = (v) => cleanWhole(v, MAX_HP);
+/** A creature's AC → 0..99, or null. */
+const cleanAc = (v) => cleanWhole(v, MAX_AC);
+
+/** { edition, key } pointer to a stat block, or null. Never more than those two fields. */
+function cleanMonsterRef(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  if (!MONSTER_REF_EDITIONS.includes(v.edition)) return null;
+  const key = typeof v.key === 'string' ? v.key.trim() : '';
+  if (!key || key.length > MAX_REF_KEY) return null;
+  return { edition: v.edition, key };
 }
 
 /**
@@ -119,11 +148,17 @@ function encounterView(enc) {
       playerName: c.playerName || '',
       initiative: c.initiative === undefined ? null : c.initiative,
       bonus: c.bonus || 0,
+      // Only when set, so an old client (and the old deep-equal) sees the same shape.
+      ...(c.hp !== null && c.hp !== undefined && { hp: c.hp }),
+      ...(c.maxHp !== null && c.maxHp !== undefined && { maxHp: c.maxHp }),
+      ...(c.ac !== null && c.ac !== undefined && { ac: c.ac }),
+      ...(c.monsterRef && { monsterRef: { edition: c.monsterRef.edition, key: c.monsterRef.key } }),
     })),
   };
 }
 
 module.exports = {
-  MAX_COMBATANTS, cleanInitiative, cleanBonus, cleanName, sortCombatants, advanceTurn,
+  MAX_COMBATANTS, MAX_HP, MAX_AC, MONSTER_REF_EDITIONS, cleanInitiative, cleanBonus, cleanName,
+  cleanHp, cleanAc, cleanMonsterRef, sortCombatants, advanceTurn,
   turnAfterRemoval, playerCombatants, npcNames, encounterView,
 };

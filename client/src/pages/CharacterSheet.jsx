@@ -18,7 +18,7 @@ import { parseDiceFormula } from '../utils/diceFormula';
 import { allowedSpellClasses, spellMatchesClasses, extraSpellNames, getAlwaysPreparedSpells, resolveSheetSpells, spellLimitCounts, circleLand } from '../utils/spellAccess';
 import { subclassPickPatch, buildSubclassPanel } from '../utils/subclassPanel';
 import { queryLocalEquipment, queryLocalSpells, getLocalEquipmentByName, getAllLocalSpells } from '../data/localDataService';
-import { readHomebrew, matchesEquipCategory, defaultAmmoCount } from '../utils/homebrew';
+import { readHomebrew, matchesEquipCategory, defaultAmmoCount, EQUIPMENT_TYPES } from '../utils/homebrew';
 import { featEffectTotals, jackOfAllTradesBonus, initiativeModifier } from '../utils/campaign';
 import { encounterApi, getPlayerName, postCampaignRoll } from '../utils/campaignApi';
 import { useCampaignShare } from '../hooks/useCampaignShare';
@@ -540,7 +540,7 @@ export default function CharacterSheet({ shared = null }) {
       {
         const data = queryLocalEquipment({ search: invSearch || undefined, category: invCategory || undefined });
         // Merge homebrew equipment
-        let hb = readHomebrew({ notType: 'spell' });
+        let hb = readHomebrew({ types: EQUIPMENT_TYPES });
         if (invSearch) hb = hb.filter(i => i.name?.toLowerCase().includes(invSearch.toLowerCase()));
         if (invCategory) hb = hb.filter(i => matchesEquipCategory(i, invCategory));
         data.push(...hb);
@@ -561,7 +561,7 @@ export default function CharacterSheet({ shared = null }) {
     const uncached = items.filter(name => !equipCache.current[name]);
     if (uncached.length === 0) { setEquipDataLoaded(true); return; }
     // Check local data + homebrew
-    const hbItems = readHomebrew({ notType: 'spell' });
+    const hbItems = readHomebrew({ types: EQUIPMENT_TYPES });
     uncached.forEach(name => {
       const match = getLocalEquipmentByName(name) || hbItems.find(h => h.name === name);
       if (match) equipCache.current[name] = match;

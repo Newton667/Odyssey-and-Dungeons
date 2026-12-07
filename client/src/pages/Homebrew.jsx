@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useDice } from '../context/DiceContext';
 import {
   encodeShareCode, decodeShareCode,
@@ -262,9 +263,13 @@ export default function Homebrew() {
   const [inboxRev, setInboxRev] = useState(0);
   const [inboxNotice, setInboxNotice] = useState(null);
   const [inboxFileErrors, setInboxFileErrors] = useState('');
+  // Homebrew monsters share the store but live on the Monsters page; this page only points there.
+  const [monsterCount, setMonsterCount] = useState(0);
 
   const load = () => {
-    let data = readHomebrew();
+    const all = readHomebrew();
+    let data = all.filter(i => i.type !== 'monster');
+    setMonsterCount(all.length - data.length);
     if (filter) data = data.filter(i => i.type === filter);
     if (search) data = data.filter(i => i.name?.toLowerCase().includes(search.toLowerCase()));
     // Stable sort: type in TYPES order, then name.
@@ -291,7 +296,10 @@ export default function Homebrew() {
         return;
       }
       if (r.changed || r.rejected.length) {
-        setInboxNotice({ added: r.added, updated: r.updated, rejected: r.rejected, incomplete: r.incomplete });
+        // Monsters added from the inbox are not listed here — say where they went.
+        const monsters = new Set(readHomebrew({ type: 'monster' }).map(m => m.name));
+        const where = names => names.map(n => (monsters.has(n) ? `${n} (on the Monsters page)` : n));
+        setInboxNotice({ added: where(r.added), updated: where(r.updated), rejected: r.rejected, incomplete: r.incomplete });
         if (r.changed) setInboxRev(v => v + 1);
       }
     };
@@ -444,6 +452,11 @@ export default function Homebrew() {
     }
     setShowImport(false);
     setImportStr('');
+    if (record.type === 'monster') {
+      setStorageError(`Imported monster "${record.name}" — find it on the Monsters page.`);
+      load();
+      return;
+    }
     // Imported but incomplete: tell the user what to fix rather than silently accepting it.
     const missing = result.warnings ? Object.values(result.warnings) : [];
     setStorageError(missing.length
@@ -949,6 +962,11 @@ export default function Homebrew() {
       </div>
 
       {/* Item List */}
+      {monsterCount > 0 && (
+        <div style={{ color: 'var(--text-dim)', fontSize: '13px', marginBottom: '10px' }}>
+          Homebrew monsters are on the <Link to="/monsters?source=homebrew" style={{ color: 'var(--gold)' }}>Monsters page</Link>.
+        </div>
+      )}
       {storageError && (
         <div style={{ color: storageError.startsWith('Imported') ? 'var(--gold)' : '#f87171', fontSize: '13px', marginBottom: '10px' }}>{storageError}</div>
       )}

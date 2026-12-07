@@ -1,0 +1,33 @@
+{
+  "monsters2014": {
+    "file": "5e-bits-2014-monsters.json",
+    "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/a2a71c47850b401b1b125c3fddae12aa1e83e4f9/packages/5e-database/src/2014/en/5e-SRD-Monsters.json",
+    "sha256": "51edf634e1a9abefa259895b0799e22a788606df56f56e03fe24e130c76c2000",
+    "count": 334,
+    "srd": "SRD 5.1",
+    "license": "CC-BY-4.0",
+    "repo": "https://github.com/5e-bits/5e-srd-api",
+    "repoLicense": "MIT"
+  },
+  "monsters2024": {
+    "file": "5e-bits-2024-monsters.json",
+    "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/a2a71c47850b401b1b125c3fddae12aa1e83e4f9/packages/5e-database/src/2024/en/5e-SRD-Monsters.json",
+    "sha256": "71c37d1a8ec3a91180fc9f416ed3b0f39bc634d45bd687bd4c39159b3ba8a284",
+    "count": 341,
+    "srd": "SRD 5.2",
+    "license": "CC-BY-4.0",
+    "repo": "https://github.com/5e-bits/5e-srd-api",
+    "repoLicense": "MIT"
+  },
+  "initiative2024": {
+    "file": "open5e-srd-2024-creature.json",
+    "url": "https://raw.githubusercontent.com/open5e/open5e-api/50dbe59810ddfeed79b74ee8b434f57202f09ef5/data/v2/wizards-of-the-coast/srd-2024/Creature.json",
+    "sha256": "9069f262a1e447efcf191079a52f48708f2d4e64bbb77deb2e8cb2c5e9d9d78d",
+    "count": 331,
+    "srd": "SRD 5.2",
+    "license": "CC-BY-4.0",
+    "repo": "https://github.com/open5e/open5e-api",
+    "repoLicense": "Modified MIT, excepting SRD content",
+    "fieldsUsed": ["initiative_bonus"]
+  }
+}

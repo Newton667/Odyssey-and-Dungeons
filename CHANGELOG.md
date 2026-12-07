@@ -28,6 +28,18 @@ All notable changes to OND (Odyssey & Dragons) will be documented in this file.
 
 ## vX.X.X — Unreleased
 
+## v1.13.0 — 2026-12-07
+
+### Added
+- **Monsters page.** Every monster from the free D&D rules (SRD 5.1 for the 2014 rules, SRD 5.2 for the 2024 rules), with a 2014/2024 switch, search, filters for challenge rating, creature type, size and source, and full stat blocks. Monsters outside the SRD can be added as homebrew. Known slips in the source data are corrected: the XP of four 2014 monsters, the missing Perception (and Athletics) skills of the Black Bear, Swarm of Ravens and Half-Red Dragon Veteran, the passive Perception of the Blink Dog and Spider, and a stray INT save on the 2024 Young White Dragon.
+- **Homebrew monsters.** Create, edit, duplicate, delete and share monsters on the Monsters page, or start from an existing monster with **Customize**. Monster share codes and homebrew-inbox files work like other homebrew.
+- **Add monsters to the initiative tracker.** In a campaign's Initiative tab the DM searches the monster list (2014 or 2024), picks how many, and the copies join as "Goblin 1", "Goblin 2", … with initiative rolled from the monster's modifier and its HP and AC filled in. The DM can change a creature's HP and open its stat block from the tracker; players don't see creature HP or AC. The host needs this version for HP and AC to show.
+- **Use your own Monster Manual (2014) on your computer.** If you own the PDF, `node scripts/monsters/import-mm2014.mjs` reads it and adds its monsters to the Monsters page and the tracker on your computer only, marked "MM 2014 (local)". No text from the book is uploaded, shared or included in OND: adding one to initiative sends only its name, HP, AC and a reference key. A report lists the stat blocks that need fixing by hand.
+
+### Changed
+- Homebrew monsters are kept off the Homebrewer list (they live on the Monsters page) and never appear in character inventories or in the copy of a character shared with a campaign.
+- The navigation bar's link spacing and text size now scale with the window width, so every link (including the new Monsters link) fits without being cut off.
+
 ## v1.12.0 — 2026-12-07
 
 ### Added

@@ -125,6 +125,10 @@ describe('buildShare', () => {
     expect(buildShare(c, hb).homebrew.map(h => h.name)).toEqual(['Ember Blade', 'Frost Ring', 'Void Bolt', 'Star Arrows', 'Known Trick']);
     expect(buildShare(c, undefined).homebrew).toEqual([]);
   });
+  it('never uploads a homebrew monster or an unknown type, even when a name matches', () => {
+    const hb = [{ type: 'monster', name: 'Goblin' }, { type: 'vehicle', name: 'Goblin' }, { type: 'weapon', name: 'Goblin' }];
+    expect(buildShare(base({ equipment: ['Goblin'] }), hb).homebrew.map(h => h.type)).toEqual(['weapon']);
+  });
 });
 
 describe('sharedAvatarSrc', () => {

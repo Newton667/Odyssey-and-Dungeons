@@ -8,6 +8,9 @@ import { ABILITIES, FEAT_EFFECTS } from './dndConstants';
 import { modVal } from './dndHelpers';
 import { getClassLevels } from './classData';
 import { getCharClasses, getTotalLevel, formatClasses } from './multiclass';
+import { EQUIPMENT_TYPES } from './homebrew';
+
+const SHARE_TYPES = [...EQUIPMENT_TYPES, 'spell'];
 
 const CHAR_PREFIX = 'ond-char-';
 const CHAR_INDEX_KEY = 'ond-char-index';
@@ -116,7 +119,10 @@ export function buildShare(char, homebrewItems) {
       conditions: (Array.isArray(char?.activeConditions) ? char.activeConditions : []).filter(c => typeof c === 'string'),
     },
     sheet,
-    homebrew: (Array.isArray(homebrewItems) ? homebrewItems : []).filter(h => h && used.has(h.name)),
+    // Allowlist, not a name match alone: only what a sheet can reference (equipment + spells)
+    // goes to the campaign server. Homebrew monsters — and any future non-sheet type — never do.
+    homebrew: (Array.isArray(homebrewItems) ? homebrewItems : [])
+      .filter(h => h && SHARE_TYPES.includes(h.type) && used.has(h.name)),
     avatarUrl: typeof avatarUrl === 'string' ? avatarUrl : '',
     avatarSig: avatarSignature(avatarUrl),
   };

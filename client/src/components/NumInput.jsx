@@ -1,23 +1,20 @@
 import { useState, useRef, useEffect } from 'react';
+import { commitNumber } from '../utils/numInput';
 
 // `allowEmpty`: a blank box is a real answer (onChange(null)) instead of snapping to 0 — for values
 // that can be "not set yet", like an initiative nobody has rolled.
-export default function NumInput({ value, onChange, min, max, style, onKeyDown, allowEmpty = false, ...props }) {
+// `revertOnEmpty`: a blank box means "never mind" — the box shows `value` again and onChange is not
+// called. For values the parent cannot store as empty (a creature's HP once it has one).
+export default function NumInput({ value, onChange, min, max, style, onKeyDown, allowEmpty = false, revertOnEmpty = false, ...props }) {
   const [raw, setRaw] = useState(String(value ?? ''));
   const focused = useRef(false);
   useEffect(() => { if (!focused.current) setRaw(String(value ?? '')); }, [value]);
 
-  // The single parse/clamp path, shared by blur and Enter.
-  // parseInt('0') is 0 (falsy) — must not fall through to `min`, or a 0/empty entry
-  // would snap to the minimum (e.g. -10 on a bonus box). Treat only NaN as "empty → 0".
+  // The single parse/clamp path, shared by blur and Enter (commitNumber, utils/numInput.js).
   const commit = () => {
-    if (allowEmpty && String(raw).trim() === '') { setRaw(''); onChange(null); return; }
-    let v = parseInt(raw, 10);
-    if (Number.isNaN(v)) v = 0;
-    if (min != null) v = Math.max(min, v);
-    if (max != null) v = Math.min(max, v);
-    setRaw(String(v));
-    onChange(v);
+    const r = commitNumber(raw, { value, min, max, allowEmpty, revertOnEmpty });
+    setRaw(r.raw);
+    if (r.emit) onChange(r.value);
   };
 
   return (

@@ -197,7 +197,7 @@ The single door to the `ond-homebrew` localStorage key, plus the pure logic the 
 **Shared-sheet overlay:** `setSharedHomebrew(items)` puts someone else's homebrew (bundled with a campaign's shared sheet) in front of `readHomebrew()` — in memory only, normalised, theirs wins a name clash. `readHomebrewRaw()` and the stored list never see it. `SharedSheet.jsx` sets it and **must** clear it (`setSharedHomebrew(null)`) on unmount.
 
 **Reading — for display and consumption:**
-- `readHomebrew(opts)` — `readHomebrewRaw()` → `normalizeHomebrewItem` → drop nulls, then optional `opts.type` / `opts.notType`. Never throws. **Every consumer uses this**: `CharacterSheet.jsx` (×4), `Spells.jsx`, `Equipment.jsx`, `CharacterEdit.jsx`.
+- `readHomebrew(opts)` — `readHomebrewRaw()` → `normalizeHomebrewItem` → drop nulls, then optional `opts.type` / `opts.notType` / `opts.types` (an allowlist). Never throws. **Every consumer uses this**: `CharacterSheet.jsx` (×4), `Spells.jsx`, `Equipment.jsx`, `CharacterEdit.jsx`. **Equipment readers pass `{ types: EQUIPMENT_TYPES }`** (`['weapon', 'armor', 'item', 'ammo']`), so homebrew monsters (`type: 'monster'`) never reach an inventory or the Equipment page.
 
 **Reading — for mutation only:**
 - `readHomebrewRaw()` — `JSON.parse` in a `try`, non-array coerced to `[]`, **no normalisation, no dropping**. `save`, `deleteItem`, `doImport` and Duplicate all read through this.
@@ -208,7 +208,8 @@ The single door to the `ond-homebrew` localStorage key, plus the pure logic the 
 
 **Normalisation and schema:**
 - `normalizeHomebrewItem(raw)` — tolerant, never throws, returns `null` when `type` is not in `HOMEBREW_TYPES` or `name` is not a non-empty string. Coerces `properties`/`components`/`classes` to string arrays (they may hold `{name}` objects from old saves), canonicalises `requiresAttunement` → `attunement` (keeping both), lowercases `damageType`, and coerces numbers with `parseInt` and an explicit fallback — `bonus: 0`, `level: 0`, `strReq: 0`, `stackSize: 20`, `aoeSize: 0`, and **`ac: ''`** (a blank armor AC must stay blank, not become 0). Sets `homebrew: true`. Does **not** prune keys.
-- `HOMEBREW_TYPES`, `TYPE_FIELDS` — the per-type field table (one data-driven map, no `if` chains).
+- `HOMEBREW_TYPES`, `TYPE_FIELDS` — the per-type field table (one data-driven map, no `if` chains). `'monster'` is a type: its fields are the monster schema (`creatureType`, never `type`) plus `sensesText` and `origin`; `normalizeHomebrewItem` runs `normalizeMonster` for it and `validateHomebrew` uses `validateMonster`.
+- `EQUIPMENT_TYPES` — the homebrew types that are equipment (see `readHomebrew`).
 - `pruneToType(item)` — keeps only `TYPE_FIELDS[type]` plus `_id`/`createdAt`/`updatedAt`. Used **only on save**, so a type switch actually cleans up. Writes `attunement` and `requiresAttunement` in sync.
 - `validateHomebrew(item)` → `{ ok, errors, warnings }`. Blocking only where the sheet mis-computes; the `M`-component and duplicate-name cases are warnings.
 - `sanitizeImported(data)` → `{ ok: true, item }` or `{ ok: false, error }`. Rejects non-objects, arrays, unknown types and blobs over 64 KB; prunes hostile extra keys rather than storing them. Always drops `_inboxId` (only the inbox sync may set it).
@@ -225,7 +226,7 @@ Campaign helpers shared by the sheet, the campaign page and the tracker. Pure (s
 - `passivePerception(char)`
 
 **Sharing:**
-- `buildShare(char, homebrewItems)` → `{ characterId, characterName, charUpdatedAt, summary, sheet, homebrew, avatarUrl, avatarSig }`. `sheet` has no `avatarUrl` and no `notes`; `summary.armorClass` honours `acOverride`; `summary.classLabel` names subclasses (`Fighter (Champion) 5`); `homebrew` is only what the character references (equipment, equipped, attuned, prepared spells, ammo).
+- `buildShare(char, homebrewItems)` → `{ characterId, characterName, charUpdatedAt, summary, sheet, homebrew, avatarUrl, avatarSig }`. `sheet` has no `avatarUrl` and no `notes`; `summary.armorClass` honours `acOverride`; `summary.classLabel` names subclasses (`Fighter (Champion) 5`); `homebrew` is only what the character references (equipment, equipped, attuned, prepared spells, ammo), and only of the types `[...EQUIPMENT_TYPES, 'spell']`. **Monsters are never sent to the campaign server**, even when a name matches.
 - `avatarSignature(url)` — short fingerprint (`<length>:<fnv1a>`), `''` for none
 - `sharedAvatarSrc(campaignId, sheet)` — `<img src>` for a shared portrait, versioned by the fingerprint; `''` unless `sheet.hasAvatar`
 - `needsReshare(char, shared)` — nothing shared yet, a different character shared, or the local `updatedAt` is newer than `charUpdatedAt`
@@ -258,6 +259,26 @@ Calls:
 - `shareCharacter(campaignId, playerName, char, { link })` — uploads `buildShare(char, readHomebrew())` without the portrait, and again with it when the server answers `needAvatar: true`. `link: true` only from the campaign page's character picker; everything else is a refresh (409 unless that character is the linked one)
 - `encounterApi` — `get, start, end, next(id, from), prev(id, from), add, update, remove, setMine(id, playerName, initiative, bonus, force)`. `force` = replace an initiative that is already set after turns have begun (the tracker's own Reroll / typed value; the sheet's roll never forces)
 - `postCampaignRoll(id, roll)`, `getPlayerName()`
+
+### monsters.js
+The monster schema and every pure monster helper. **It stays import-free**: `homebrew.js` imports it as `./monsters.js`, and plain Node loads `homebrew.js` (`scripts/homebrew-inbox-check.mjs`) and the monster scripts. Tests: `monsters.test.js`.
+- **Record shape:** `{ key, name, edition: '2014'|'2024'|'', source, size, creatureType, subtype, alignment, ac, acNote, hp, hpFormula, speed{…, hover}, abilities{str..cha}, initiative (2024 printed value, or null → DEX modifier), saves, skills, vulnerabilities, resistances, immunities, conditionImmunities, senses{…}, passivePerception, languages, cr, xp, xpInLair, pb, traits, actions, bonusActions, reactions, legendaryActions, legendaryUses, description, gear, forms }`. Optional fields: `page`, `parseWarnings`, `duplicateOfSrd` (local import), `origin` (homebrew copies), `sensesText`. Feature: `{ name, desc, attackBonus?, damage?: [{ dice, type }], dc?: { ability, value, success }, usage? }`.
+- **CR/XP/PB:** `CR_VALUES` (34), `crLabel`, `parseCr`, `XP_BY_CR`, `xpMatchesCr` (CR 0 accepts 0 or 10), `pbForCr`. **HP:** `HP_FORMULA_RE`, `hpAverage`. `initiativeModifier(m)`, `usageLabel(usage)`, `abilityMod`.
+- `normalizeMonster(raw)` (tolerant, never throws, string features → `{ name, desc: '' }`), `validateMonster(raw)` → `{ ok, errors, warnings }`, `filterMonsters` (literal search; source `'all'|'srd'|'homebrew'|<exact label>`), `sortMonsters`, `monstersForEdition(srd, homebrew, edition)` (a new array).
+- **Form helpers:** `parseBonusList` / `formatBonusList`, `parseList`, `emptyFeatureRow`, `emptyMonsterForm`, `monsterToForm`, `formToMonster(form, base)` (carries over what the form has no control for: `base.origin`, `base.forms`, and `base.sensesText` while every sense number is unchanged), `customizeMonster(m)` (a homebrew draft; a local MM source sets `origin: 'mm2014-local'`), `duplicateMonsterRecord`, `canShareMonster` (false for `origin: 'mm2014-local'`), `openEditor(prev, fields)` (the Monsters page's editor state with a new `seq` per opening, used as the form's key). **Display:** `formatModifier`, `formatInitiative`, `formatAbility`.
+- **Text:** `SRD_ATTRIBUTION` (`2014`/`2024`, verbatim), `MONSTER_CHANGES_NOTE`, `LOCAL_MM_SOURCE` (`'MM 2014 (local)'`), `LOCAL_MM_TITLE`, `LOCAL_MM_NOTE`.
+- **Edition preference:** `MONSTER_EDITION_KEY = 'ond-monster-edition'`, `getMonsterEditionPref()` (default `'2014'`), `setMonsterEditionPref(e)`.
+
+### numInput.js
+`commitNumber(raw, { value, min, max, allowEmpty, revertOnEmpty })` → `{ raw, emit, value }`: `NumInput`'s single parse/clamp step, kept pure for tests (`numInput.test.js`). `0` never snaps to `min`; only NaN counts as empty → 0.
+
+### monsterEncounter.js
+Monsters in the campaign initiative tracker. Tests: `monsterEncounter.test.js`.
+- `rollMonsterHp(formula, rng)` — quiet roll of the hit dice + bonus, minimum 1; `null` for a formula without dice, so `buildMonsterCombatant` keeps the printed HP.
+- `buildMonsterCombatant(monster, { name, count, bonus, initiative, hpMode }, rng)` → the POST body `{ name, count (1–20), bonus (default `initiativeModifier`), initiative (a typed value wins, 0 included, else `quickD20`), hp (average, or one roll per copy with `hpMode: 'roll'`), ac, monsterRef }`.
+- `monsterRefFor(m)` — homebrew `{ edition: 'homebrew', key: _id }`, a local MM entry `{ edition: 'mm2014', key }`, SRD `{ edition, key }`.
+- `findMonsterByRef(ref)` — the stat block on **this** machine (homebrew store, local MM import or the SRD list), or `null`.
+- `encounterSupportsHp(combatants)` — true once any combatant carries `hp`, `maxHp` or `ac` (0 counts). The tracker shows the HP column only then.
 
 ### homebrewInbox.js
 Pulls homebrew written as files into `server/data/homebrew-inbox/` (served by `GET /api/homebrew-inbox`) into the `ond-homebrew` list.
@@ -459,7 +480,7 @@ Pure view-model and write helpers for the sheet's **Subclass tab** and the edito
 
 ## Local Data Service
 
-### localDataService.js (~38 lines)
+### localDataService.js (~100 lines)
 Query functions for bundled JSON data.
 
 **Functions:**
@@ -468,5 +489,7 @@ Query functions for bundled JSON data.
 - `getLocalEquipmentByName(name)` — Exact-name lookup, returns the item or `null`
 - `getAllLocalSpells()` — Full spells.json array
 - `getAllLocalEquipment()` — Full equipment.json array
+- `MONSTER_EDITIONS` (`['2014', '2024']`), `loadMonsters(edition)` — async; dynamic `import()` of `monsters-2014.json` / `monsters-2024.json` (each its own build chunk), cached, **returns a copy**; an unknown edition → `[]`.
+- `loadLocalMonsters({ refresh, fetchImpl })` — async; this computer's own Monster Manual import from `GET /api/local-monsters` (`cache: 'no-store'`). Anything else gives `[]`: a non-OK answer (an old server's JSON 404), non-JSON, a thrown fetch, or `present: false`. Drops `duplicateOfSrd` entries, runs `normalizeMonster`, and forces `source: LOCAL_MM_SOURCE` and `edition: '2014'`. Cached per page session and **returns a copy**. Tests pass `refresh: true`.
 
 The query functions return filtered arrays matching the provided criteria. Used by the Spells and Equipment pages for browsing, and by `CharacterSheet.jsx` (via `getLocalEquipmentByName` / `getAllLocalSpells`) for inventory and spell resolution.

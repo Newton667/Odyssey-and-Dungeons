@@ -7,6 +7,7 @@ const links = [
   { to: '/campaigns', label: 'Campaigns' },
   { to: '/spells', label: 'Spells' },
   { to: '/equipment', label: 'Equipment' },
+  { to: '/monsters', label: 'Monsters' },
   { to: '/homebrew', label: 'Homebrewer' },
 ];
 
@@ -46,7 +47,9 @@ export default function Navbar() {
           <span className="nav-wordmark" style={{ display: 'block', fontSize: '11px', letterSpacing: '3px', opacity: 0.7, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>Odyssey &amp; Dragons</span>
         </span>
         {/* minWidth 0 + overflowX auto: the row shrinks and scrolls internally instead of
-            letting its nowrap children spill out and paint over the Settings link. */}
+            letting its nowrap children spill out and paint over the Settings link.
+            Link padding and font scale with the viewport (16px / 14px at 1280) so all eight
+            links (with Monsters and My Sheet) fit whole at 1251-1280 and seven fit at 900. */}
         <div className="nav-links" style={{ display: 'flex', gap: '4px', minWidth: 0, overflowX: 'auto' }}>
           {links.map(({ to, label }) => (
             <NavLink
@@ -55,9 +58,9 @@ export default function Navbar() {
               end={to === '/'}
               className="nav-link"
               style={({ isActive }) => ({
-                padding: '10px clamp(9px, 1.40625vw, 18px)',
+                padding: '10px clamp(8px, 1.09375vw, 14px)',
                 borderRadius: '6px',
-                fontSize: '16px',
+                fontSize: 'clamp(14px, 1.25vw, 16px)',
                 fontWeight: 500,
                 color: isActive ? gold : textDim,
                 background: isActive ? `${bgCard}` : 'transparent',
@@ -74,9 +77,9 @@ export default function Navbar() {
               to={`/characters/${lastCharId}`}
               className="nav-link nav-mysheet"
               style={{
-                padding: '10px clamp(9px, 1.40625vw, 18px)',
+                padding: '10px clamp(8px, 1.09375vw, 14px)',
                 borderRadius: '6px',
-                fontSize: '16px',
+                fontSize: 'clamp(14px, 1.25vw, 16px)',
                 fontWeight: 600,
                 color: gold,
                 background: 'transparent',
